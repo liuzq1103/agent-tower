@@ -12,7 +12,7 @@ import { teamDeleteRpc, teamProjectsRpc, teamReconnectRpc, teamRestoreRpc } from
 import { AgentDashboardView, ClosedControls, DEFAULT_STATE, DensityToggle, useAgentsRefresh, useDashboardAgents, useDashboardData, type DashboardState } from "./AgentDashboard";
 import { Button, PROJECT_TEAMS_KEY, styles, TeamEditor } from "./TeamPanel";
 
-export const SCREEN_ID = "team";
+export const SCREEN_ID = "tower-team";
 
 const ACTIVITY_FILTERS: readonly ActivityFilter[] = ["all", "working", "awaiting", "idle"];
 

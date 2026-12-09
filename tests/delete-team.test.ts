@@ -214,7 +214,7 @@ describe("deleteTeam with a legacy team file", () => {
 
 describe("teamDeleteRpc", () => {
   it("takes a project and one of its team files", () => {
-    expect(teamDeleteRpc.name).toBe("team.delete");
+    expect(teamDeleteRpc.name).toBe("tower.team.delete");
     expect(teamDeleteRpc.input.safeParse({ projectId: "prj_1", file: ".agents/teams/orchestrator.json" }).success).toBe(true);
     expect(teamDeleteRpc.input.safeParse({ projectId: "prj_1" }).success).toBe(false);
     expect(teamDeleteRpc.output.safeParse({ files: [".agents/team.json"], archived: 2, failures: [], fileFailures: [] }).success).toBe(true);

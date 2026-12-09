@@ -1,0 +1,3 @@
+#!/bin/sh
+# Installed via `git config core.hooksPath .githooks`. Git for Windows runs this with its bundled sh.
+exec node scripts/scan-staged.mjs

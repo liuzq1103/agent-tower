@@ -1,0 +1,61 @@
+# Agent Tower — PROGRESS
+
+Fork of `gyuha/paseo-agent-team` (MIT) developed locally as an independent Paseo plugin.
+
+## Status
+
+- [x] M0 Recon, init, feasibility gate (PASSED)
+- [ ] M1 Layer 1 (active filter, grace state machine, tree keep-alive, `+N idle` fold, title fix)
+- [ ] M2 Server aggregation engine (DataSourceAdapter, Layer 2, Layer 3 + linking)
+- [ ] M3 Area A UI (model/route badges, hover reasons, detail layer)
+- [ ] M4 Area B quota panel + linking
+- [ ] M5 Archive + end-to-end + history review
+
+**Current checkpoint:** M0 committed.
+
+**First step on resume:** `cd <repo-root>`; `npm install` (if `node_modules` missing); run `npm run typecheck && npx vitest run`; then continue the first unchecked milestone above. Read "Design decisions" first.
+
+## Verified facts
+
+- Repo root: `<repo-root>` = the workspace folder itself (it was empty, so cloned in place). Plugin entry: `index.server.ts`, `index.client.tsx`; code in `client/`, `server/`, `shared/`, tests in `tests/` (vitest).
+- Platform: Windows, PowerShell 5.1, Node v24, git 2.46, Paseo CLI 0.20.2. No build step: Paseo bundles TS on install; checks are `npm run typecheck` + `npx vitest run`.
+- License: MIT (fork allowed; keep LICENSE).
+- Install: `paseo plugin install <repo-root>` → `agent-tower running`, coexisting with `paseo-agent-team running`.
+- Hot reload: `paseo plugin reload agent-tower` exists and works (verified).
+- Node state: agent snapshot `status` (`running`/`idle`/`closed`/`error`) plus `pendingPermissions`/`requiresAttention` → upstream `agentActivity()` already yields working / awaiting / idle.
+- Usage in snapshots: `lastUsage` = `{inputTokens, cachedInputTokens, outputTokens, totalCostUsd, contextWindowMaxTokens, contextWindowUsedTokens}` (all optional).
+- Layer 2 source: `paseo.providers.listUsage()` → `{fetchedAt, providers:[{providerId, displayName, status, planLabel, windows:[{id,label,shortLabel,usedPct,remainingPct,resetsAt,runsOutAt,tone}], balances?, error?}]}`. Daemon-provided; no credential files touched by the plugin.
+- Server SDK: `server.handle(rpc, handler(input, {paseo}))`, `registerSettings({id, scope:"host", version, schema})`. Server must not import `@getpaseo/client` (types derived from `PluginHandlerContext`).
+- Magpie: config at `~/.config/magpie/settings.json` exists but contains **no host/port field** → default `127.0.0.1:3425`. Probed without any credential:
+  - `GET /api/hello` 200 `{name, version}` (online check)
+  - `GET /v1/models` 200 `{data:[{id, display_name, owned_by, type, context_window, …}]}` (model set; all `type: model`, no group entries seen)
+  - `GET /v1/magpie/quotas[?kept=1]` 200 `{data:[{provider, name, kind, plan, user, windows:[{name, used, remaining, resetsAt}], readAt, lastServedAt}]}` (`user` is an account identifier → never forwarded; mapped to `account-N`)
+  - `GET /v1/magpie/usage` 200 aggregate stats incl. `sessions[{id, agent, calls, errors, retried, …}]`, `models[]`, `accounts[]`.
+  - `/api/quotas?kept=1` → 404 (assumption was wrong; real path is `/v1/magpie/quotas`).
+  - No auth required for the above on this machine.
+
+## Unverified assumptions
+
+| # | Assumption | Status |
+|---|---|---|
+| A1 | Magpie exposes per-request routing decisions (fallback vs cache-sticky, reason) | Not found among probed endpoints; treat as unavailable unless discovered |
+| A2 | Magpie routing groups appear in `/v1/models` | Not observed (no groups configured locally) |
+| A3 | Magpie usage `sessions[].id` matches Paseo agent/provider session ids | Unverified |
+| A4 | `paseo plugin reload` | Verified ✔ |
+
+## Modified files
+
+- `paseo-plugin.json`, `package.json`: id `agent-tower`, name "Agent Tower".
+- `shared/rpc.ts`: RPC names prefixed `tower.`; `index.client.tsx`, `client/TeamScreen.tsx`: panel/screen/sidebar ids prefixed `tower-`; `shared/messages.ts`: dashboard title.
+- Removed upstream author tool hook configs (`.codex/hooks.json`, `.cursor/hooks.json`, `.gemini/settings.json`, `.grok/hooks/impeccable.json`) — they contained the upstream author's absolute home paths and would run foreign hooks.
+- Added `scripts/scan-staged.mjs` (+ `.githooks/pre-commit`, `core.hooksPath=.githooks`), `scripts/probe-magpie.mjs` (shape-only prober), `scripts/isolate-ids.mjs`.
+
+## Design decisions
+
+- **Plugin id**: the brief names both "Agent Tower" and `agent-team-enhanced`; chose id `agent-tower` / display name "Agent Tower" (matches workspace name). Changing later = edit `paseo-plugin.json` only.
+- Agent label `workspace-agents` kept unchanged on purpose: it tags team agents, not plugin storage, and both plugins must recognise the same team agents.
+- Tag `upstream-base` marks the fork point; `scan-staged.mjs --history` scans only commits after it (upstream history is third-party and cannot be rewritten).
+
+## Execution notes
+
+- 2026-12-09: Single model throughout; no sub-agents.

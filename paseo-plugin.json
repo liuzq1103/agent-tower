@@ -1,6 +1,6 @@
 {
-  "id": "paseo-agent-team",
-  "name": "Paseo Agent Team",
+  "id": "agent-tower",
+  "name": "Agent Tower",
   "media": [],
   "requirements": {
     "paseo": ">=0.13.0"

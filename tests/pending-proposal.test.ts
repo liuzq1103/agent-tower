@@ -36,7 +36,7 @@ describe("pendingPlanners", () => {
 
 describe("pending proposal RPC contracts", () => {
   it("looks up a workspace's or a project's pending proposal", () => {
-    expect(teamPendingProposalRpc.name).toBe("team.proposal.pending");
+    expect(teamPendingProposalRpc.name).toBe("tower.team.proposal.pending");
     expect(teamPendingProposalRpc.input.safeParse({ workspaceId: "wks_1" }).success).toBe(true);
     expect(teamPendingProposalRpc.input.safeParse({ projectId: "prj_1" }).success).toBe(true);
     expect(teamPendingProposalRpc.output.safeParse({ agentId: "a1" }).success).toBe(true);
@@ -44,7 +44,7 @@ describe("pending proposal RPC contracts", () => {
   });
 
   it("cancels a workspace's or a project's proposal", () => {
-    expect(teamProposalCancelRpc.name).toBe("team.proposal.cancel");
+    expect(teamProposalCancelRpc.name).toBe("tower.team.proposal.cancel");
     expect(teamProposalCancelRpc.input.safeParse({ workspaceId: "wks_1" }).success).toBe(true);
     expect(teamProposalCancelRpc.input.safeParse({ projectId: "prj_1" }).success).toBe(true);
     expect(teamProposalCancelRpc.input.safeParse({}).success).toBe(false);

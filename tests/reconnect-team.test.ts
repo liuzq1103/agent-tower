@@ -89,7 +89,7 @@ describe("reconnectTeam", () => {
 
 describe("teamReconnectRpc", () => {
   it("takes a project, a team file and a workspace, and answers ok with files or not ok with errors", () => {
-    expect(teamReconnectRpc.name).toBe("team.reconnect");
+    expect(teamReconnectRpc.name).toBe("tower.team.reconnect");
     expect(teamReconnectRpc.input.safeParse({ projectId: "prj_1", file: ".agents/teams/a.json", workspaceId: "wks_1" }).success).toBe(true);
     expect(teamReconnectRpc.input.safeParse({ projectId: "prj_1", file: ".agents/teams/a.json" }).success).toBe(false);
     expect(teamReconnectRpc.output.safeParse({ ok: true, files: [".agents/teams/a.json"] }).success).toBe(true);

@@ -18,7 +18,7 @@ const TargetSchema = z.union([z.object({ workspaceId: z.string() }), z.object({ 
 
 /** Every project on this host with its teams, orchestrator workspaces and team-file parse errors. */
 export const teamProjectsRpc = defineRpc({
-  name: "team.projects",
+  name: "tower.team.projects",
   input: z.object({}),
   output: z.array(ProjectSchema.extend({
     workspaces: z.array(z.object({ id: z.string(), title: z.string() })),
@@ -40,14 +40,14 @@ export const teamProjectsRpc = defineRpc({
  * Agent failures prevent file deletion; file failures are reported separately.
  */
 export const teamDeleteRpc = defineRpc({
-  name: "team.delete",
+  name: "tower.team.delete",
   input: z.object({ projectId: z.string(), file: z.string() }),
   output: z.object({ files: z.array(z.string()), archived: z.number(), failures: z.array(z.string()), fileFailures: z.array(z.string()) }),
 });
 
 /** Reconnects a team's files to an existing workspace by its current title, without changing agents. */
 export const teamReconnectRpc = defineRpc({
-  name: "team.reconnect",
+  name: "tower.team.reconnect",
   input: z.object({ projectId: z.string(), file: z.string(), workspaceId: z.string() }),
   output: z.discriminatedUnion("ok", [
     z.object({ ok: z.literal(false), errors: z.array(z.string()) }),
@@ -57,7 +57,7 @@ export const teamReconnectRpc = defineRpc({
 
 /** For the agent dashboard: the teams of a workspace's project, with their team workspace resolved to an id. */
 export const teamRosterRpc = defineRpc({
-  name: "team.roster",
+  name: "tower.team.roster",
   input: z.object({ workspaceId: z.string() }),
   output: z.object({
     /** One entry per team workspace (home and shared), each with its own orchestrator. */
@@ -74,7 +74,7 @@ export const teamRosterRpc = defineRpc({
 
 /** The project (or a workspace's project), the team that runs in the workspace (if any) and what this host can run. */
 export const teamReadRpc = defineRpc({
-  name: "team.read",
+  name: "tower.team.read",
   input: TargetSchema,
   output: z.object({
     project: ProjectSchema,
@@ -103,14 +103,14 @@ export const teamReadRpc = defineRpc({
 
 /** Starts a planner agent that proposes a team for the goal. */
 export const teamProposeRpc = defineRpc({
-  name: "team.propose",
+  name: "tower.team.propose",
   input: TargetSchema.and(z.object({ goal: z.string().trim().min(1) })),
   output: z.object({ agentId: z.string() }),
 });
 
 /** The planner's proposal once it has finished. */
 export const teamProposalRpc = defineRpc({
-  name: "team.proposal",
+  name: "tower.team.proposal",
   input: z.object({ agentId: z.string() }),
   output: z.discriminatedUnion("status", [
     z.object({ status: z.literal("running") }),
@@ -121,14 +121,14 @@ export const teamProposalRpc = defineRpc({
 
 /** The newest team planner still proposing for the target, so a reopened screen picks its proposal back up. */
 export const teamPendingProposalRpc = defineRpc({
-  name: "team.proposal.pending",
+  name: "tower.team.proposal.pending",
   input: TargetSchema,
   output: z.object({ agentId: z.string().nullable() }),
 });
 
 /** Archives the target's team planners, so a cancelled proposal does not come back. */
 export const teamProposalCancelRpc = defineRpc({
-  name: "team.proposal.cancel",
+  name: "tower.team.proposal.cancel",
   input: TargetSchema,
   output: z.object({}),
 });
@@ -140,7 +140,7 @@ const TeamOutlineSchema = z.object({
 
 /** Starts a planner that revises the whole team draft, including incomplete editor fields. */
 export const teamEditProposeRpc = defineRpc({
-  name: "team.edit.propose",
+  name: "tower.team.edit.propose",
   input: TargetSchema.and(z.object({
     request: z.string().trim().min(1),
     team: z.object({
@@ -155,7 +155,7 @@ export const teamEditProposeRpc = defineRpc({
 
 /** The team editor's proposal once it has finished. */
 export const teamEditProposalRpc = defineRpc({
-  name: "team.edit.proposal",
+  name: "tower.team.edit.proposal",
   input: z.object({ agentId: z.string() }),
   output: z.discriminatedUnion("status", [
     z.object({ status: z.literal("running") }),
@@ -166,7 +166,7 @@ export const teamEditProposalRpc = defineRpc({
 
 /** Starts a planner that improves instructions for a role in the current draft. */
 export const teamInstructionsImproveRpc = defineRpc({
-  name: "team.instructions.improve",
+  name: "tower.team.instructions.improve",
   input: TargetSchema.and(z.object({
     role: z.object({ name: z.string(), folders: z.array(z.string()), instructions: z.string() }),
     request: z.string(),
@@ -177,7 +177,7 @@ export const teamInstructionsImproveRpc = defineRpc({
 
 /** The instructions planner's proposal once it has finished. */
 export const teamInstructionsProposalRpc = defineRpc({
-  name: "team.instructions.proposal",
+  name: "tower.team.instructions.proposal",
   input: z.object({ agentId: z.string() }),
   output: z.discriminatedUnion("status", [
     z.object({ status: z.literal("running") }),
@@ -190,7 +190,7 @@ const AppliedWorkspaceSchema = z.object({ target: z.string(), workspace: z.strin
 
 /** Writes the team file, creates missing workspaces, starts the orchestrator and archives the planners. */
 export const teamApplyRpc = defineRpc({
-  name: "team.apply",
+  name: "tower.team.apply",
   input: TargetSchema.and(z.object({ team: z.unknown() })),
   output: z.discriminatedUnion("ok", [
     z.object({ ok: z.literal(false), errors: z.array(z.string()) }),
@@ -209,14 +209,14 @@ export const teamApplyRpc = defineRpc({
 
 /** Applies a saved team, matching or creating its orchestrator workspace. */
 export const teamRestoreRpc = defineRpc({
-  name: "team.restore",
+  name: "tower.team.restore",
   input: z.object({ projectId: z.string(), file: z.string() }),
   output: teamApplyRpc.output,
 });
 
 /** Archives the workspace's orchestrators and starts a new one from the team file on disk; role sessions are kept. */
 export const teamRestartOrchestratorRpc = defineRpc({
-  name: "team.restart-orchestrator",
+  name: "tower.team.restart-orchestrator",
   input: TargetSchema,
   output: z.discriminatedUnion("ok", [
     z.object({ ok: z.literal(false), errors: z.array(z.string()) }),
@@ -226,14 +226,14 @@ export const teamRestartOrchestratorRpc = defineRpc({
 
 /** Adds the workspace to the team's shared workspaces, writes the file, starts the team's orchestrator there and notifies the other orchestrators (failures in cleanup). */
 export const teamShareRpc = defineRpc({
-  name: "team.share",
+  name: "tower.team.share",
   input: z.object({ projectId: z.string(), file: z.string(), workspaceId: z.string() }),
   output: teamApplyRpc.output,
 });
 
 /** Removes the workspace from the team's shared workspaces, writes the file, archives the orchestrators in that workspace only and notifies the other orchestrators (failures in failures). */
 export const teamUnshareRpc = defineRpc({
-  name: "team.unshare",
+  name: "tower.team.unshare",
   input: z.object({ projectId: z.string(), file: z.string(), workspaceId: z.string() }),
   output: z.discriminatedUnion("ok", [
     z.object({ ok: z.literal(false), errors: z.array(z.string()) }),

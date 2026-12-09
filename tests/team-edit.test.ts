@@ -169,7 +169,7 @@ describe("team edit RPC contracts", () => {
   const input = { request: "add qa", team: draft };
 
   it("accepts a request with the draft for a workspace or a project", () => {
-    expect(teamEditProposeRpc.name).toBe("team.edit.propose");
+    expect(teamEditProposeRpc.name).toBe("tower.team.edit.propose");
     expect(teamEditProposeRpc.input.safeParse({ workspaceId: "wks_1", ...input }).success).toBe(true);
     expect(teamEditProposeRpc.input.safeParse({ projectId: "prj_1", ...input }).success).toBe(true);
   });
@@ -187,7 +187,7 @@ describe("team edit RPC contracts", () => {
   });
 
   it("accepts running, done with team and validation, and failed", () => {
-    expect(teamEditProposalRpc.name).toBe("team.edit.proposal");
+    expect(teamEditProposalRpc.name).toBe("tower.team.edit.proposal");
     expect(teamEditProposalRpc.output.safeParse({ status: "running" }).success).toBe(true);
     expect(teamEditProposalRpc.output.safeParse({ status: "done", team: draft, validation: [{ target: "qa", message: "unknown model" }] }).success).toBe(true);
     expect(teamEditProposalRpc.output.safeParse({ status: "failed", errors: ["x"] }).success).toBe(true);
@@ -197,7 +197,7 @@ describe("team edit RPC contracts", () => {
 
 describe("team restore RPC contract", () => {
   it("requires both projectId and file strings", () => {
-    expect(teamRestoreRpc.name).toBe("team.restore");
+    expect(teamRestoreRpc.name).toBe("tower.team.restore");
     expect(teamRestoreRpc.input.safeParse({ projectId: "prj_1", file: ".agents/teams/lead.json" }).success).toBe(true);
     expect(teamRestoreRpc.input.safeParse({ projectId: "prj_1" }).success).toBe(false);
     expect(teamRestoreRpc.input.safeParse({ file: ".agents/teams/lead.json" }).success).toBe(false);
