@@ -23,6 +23,11 @@ export interface DashboardAgent {
   attentionReason?: string | null;
   pendingPermissions?: readonly unknown[] | null;
   createdAt: string;
+  /** Last snapshot update; seeds the grace period when an agent is first seen idle. */
+  updatedAt?: string | null;
+  /** Token/context usage of the last turn, when the provider reports it. */
+  lastUsage?: { inputTokens?: number; cachedInputTokens?: number; outputTokens?: number; totalCostUsd?: number; contextWindowMaxTokens?: number; contextWindowUsedTokens?: number } | null;
+  cwd?: string | null;
 }
 
 export type AgentKind = "orchestrator" | "planner" | "role" | "agent" | "subagent";

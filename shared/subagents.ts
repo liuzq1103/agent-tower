@@ -64,6 +64,6 @@ export function subagentAgents(subagents: readonly ProviderSubagent[], parents: 
   return subagents.flatMap((agent): DashboardAgent[] => {
     const parent = byId.get(agent.parentAgentId);
     if (!parent) return [];
-    return [{ id: dashboardId(agent.parentAgentId, agent.id), parentAgentId: agent.parentSubagentId ? dashboardId(agent.parentAgentId, agent.parentSubagentId) : agent.parentAgentId, provider: parent.provider, model: parent.model, workspaceId: parent.workspaceId, title: agent.description ?? agent.title ?? agent.id, status: agent.status === "running" ? "running" : "idle", archivedAt: agent.status === "running" ? null : agent.updatedAt, labels: {}, createdAt: agent.createdAt, subagent: true, subagentType: agent.title }];
+    return [{ id: dashboardId(agent.parentAgentId, agent.id), parentAgentId: agent.parentSubagentId ? dashboardId(agent.parentAgentId, agent.parentSubagentId) : agent.parentAgentId, provider: parent.provider, model: parent.model, workspaceId: parent.workspaceId, title: agent.description ?? agent.title ?? agent.id, status: agent.status === "running" ? "running" : "idle", archivedAt: agent.status === "running" ? null : agent.updatedAt, labels: {}, createdAt: agent.createdAt, updatedAt: agent.updatedAt, subagent: true, subagentType: agent.title }];
   });
 }

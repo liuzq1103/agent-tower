@@ -5,13 +5,13 @@ Fork of `gyuha/paseo-agent-team` (MIT) developed locally as an independent Paseo
 ## Status
 
 - [x] M0 Recon, init, feasibility gate (PASSED)
-- [ ] M1 Layer 1 (active filter, grace state machine, tree keep-alive, `+N idle` fold, title fix)
+- [x] M1 Layer 1 (active filter, grace state machine, tree keep-alive, `+N idle` fold, title fix)
 - [ ] M2 Server aggregation engine (DataSourceAdapter, Layer 2, Layer 3 + linking)
 - [ ] M3 Area A UI (model/route badges, hover reasons, detail layer)
 - [ ] M4 Area B quota panel + linking
 - [ ] M5 Archive + end-to-end + history review
 
-**Current checkpoint:** M0 committed.
+**Current checkpoint:** M1 implemented and verified using TypeScript, Vitest and a local Paseo bundle reload.
 
 **First step on resume:** `cd <repo-root>`; `npm install` (if `node_modules` missing); run `npm run typecheck && npx vitest run`; then continue the first unchecked milestone above. Read "Design decisions" first.
 
@@ -59,3 +59,4 @@ Fork of `gyuha/paseo-agent-team` (MIT) developed locally as an independent Paseo
 ## Execution notes
 
 - 2026-12-09: Single model throughout; no sub-agents.
+- M1: Both dashboard entry points default to Active. A five-minute grace period starts at the observed transition to idle. Opened idle branches retain their original order. Prompt-based title hints are clipped client-side and kept in memory for the lifetime of the displayed card query. Timeline pagination is bounded and uses the other title fallbacks when the beginning is unavailable.

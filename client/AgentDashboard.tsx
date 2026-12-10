@@ -2,7 +2,7 @@ import type { PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { usePaseo, useRpc, useTabState, useTranslation } from "@getpaseo/plugin/client";
 import { Icon, Loading } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AccessibilityInfo,
   Animated,
@@ -15,7 +15,8 @@ import {
 } from "react-native";
 import { z } from "zod";
 import { withAlpha } from "../shared/color";
-import { buildAgentForest, canArchive, canDismiss, dismissibleIds, filterForest, type ActivityFilter, type AgentForest, titleParts, type AgentNode } from "../shared/agent-tree";
+import { buildAgentForest, canArchive, canDismiss, dismissibleIds, type AgentForest, titleParts, type AgentNode } from "../shared/agent-tree";
+import { clip, DEFAULT_GRACE_MINUTES, displayTitle, isLive, isPlaceholderTitle, TOWER_FILTERS, towerActivity, towerCounts, towerForest, trackActive, type ActivityHistory, type TowerFilter, type TowerNode } from "../shared/tower";
 import {
   DASHBOARD_DENSITIES,
   DEFAULT_DENSITY,
@@ -40,14 +41,15 @@ const stateSchema = z.object({
   showClosed: z.boolean(),
   dismissed: z.array(z.string()).catch([]),
   density: z.enum(DASHBOARD_DENSITIES).catch(DEFAULT_DENSITY),
+  filter: z.enum(TOWER_FILTERS).catch("active"),
+  expandedIdle: z.array(z.string()).catch([]),
 });
-export const DEFAULT_STATE = { showClosed: false, dismissed: [] as string[], density: DEFAULT_DENSITY };
-
 export type DashboardState = z.infer<typeof stateSchema>;
+export const DEFAULT_STATE: DashboardState = { showClosed: false, dismissed: [], density: DEFAULT_DENSITY, filter: "active", expandedIdle: [] };
 
 type Colors = PluginWorkspacePanelProps["theme"]["colors"];
 type TreeProps = {
-  node: AgentNode;
+  node: TowerNode;
   colors: Colors;
   compact: boolean;
   layout: DashboardDensityLayout;
@@ -66,7 +68,31 @@ type TreeProps = {
   subagentLabel: (count: number) => string;
   expandedSubagents: Record<string, boolean>;
   toggleSubagents: (id: string) => void;
+  decorate?: (node: TowerNode) => ReactNode;
 };
+
+function usePromptHint(node: TowerNode) {
+  const paseo = usePaseo();
+  return useQuery({
+    queryKey: ["dashboard", "title-hint", node.agent.id, node.agent.status],
+    enabled: !node.waiting && !node.agent.subagent && !node.agent.archivedAt && isPlaceholderTitle(node.agent.title),
+    staleTime: 60_000,
+    gcTime: 0,
+    retry: false,
+    queryFn: async () => {
+      const timeline = paseo.agents.ref(node.agent.id).timeline;
+      let page = await timeline.refetch({ direction: "tail", limit: 50 });
+      for (let i = 0; i < 4 && page.hasOlder && page.startCursor; i++) {
+        const cursor = page.startCursor;
+        page = await timeline.refetch({ direction: "before", cursor, limit: 50 });
+        if (page.staleCursor || page.reset) return null;
+      }
+      if (page.hasOlder) return null;
+      const first = page.entries.find(({ item }) => item.type === "user_message")?.item;
+      return first?.type === "user_message" ? clip(first.text) : null;
+    },
+  });
+}
 
 function shortModel(model: string): string {
   const base = (model.split("/").pop() ?? model).replace(/-\d{8}$/, "");
@@ -361,8 +387,10 @@ function Card(
       </Pressable>
     ) : null;
 
-  const briefLabel = node.role || node.title;
-  const title = titleParts(node.title);
+  const prompt = usePromptHint(node);
+  const display = displayTitle({ ...node, children: [...node.children, ...node.folded] }, prompt.data);
+  const briefLabel = display.text;
+  const title = titleParts(display.text);
   const titleContent = (fontSize: number) => <>{title.name}{title.id !== null ? <Text style={{ color: withAlpha(colors.foregroundMuted, 0.55), fontSize: Math.round(fontSize * 0.85) }}>{" " + title.id}</Text> : null}</>;
   const briefBadgeSpace = node.waiting
     ? 42
@@ -396,7 +424,7 @@ function Card(
       <>
         <Logo node={node} icons={icons} colors={colors} size={layout.logoSize} />
         <Text
-          numberOfLines={1}
+          numberOfLines={2}
           style={{
             flexShrink: 0,
             maxWidth: briefTitleMaxWidth,
@@ -406,7 +434,7 @@ function Card(
             fontWeight: "700",
           }}
         >
-          {node.role ? briefLabel : titleContent(layout.titleFontSize)}
+          {titleContent(layout.titleFontSize)}
         </Text>
         {showBriefModel && node.model ? (
           <Text
@@ -476,7 +504,7 @@ function Card(
             size={layout.logoSize}
           />
           <Text
-            numberOfLines={1}
+            numberOfLines={2}
             style={{
               flex: 1,
               minWidth: 0,
@@ -556,7 +584,7 @@ function Card(
           </Text>
         ) : null}
         <Text
-          numberOfLines={1}
+          numberOfLines={2}
           style={{
             color: colors.foreground,
             fontSize: layout.titleFontSize,
@@ -669,8 +697,7 @@ function Card(
         ? 3
         : layout.gap,
     borderWidth: 1,
-    borderStyle:
-      !layout.showChips && node.waiting ? ("dashed" as const) : undefined,
+    borderStyle: (!layout.showChips && node.waiting) || node.tower === "grace" ? ("dashed" as const) : undefined,
     borderColor: node.live
       ? RED
       : node.delegating
@@ -714,12 +741,12 @@ function Card(
       ) : null}
     </>
   ) : null;
-  const card =
+  const bareCard =
     open && !node.waiting ? (
       <Pressable
         ref={cardRef}
         accessibilityRole="button"
-        accessibilityLabel={node.title}
+        accessibilityLabel={display.text}
         accessibilityHint={node.kind === "subagent" ? props.openParentLabel : undefined}
         onHoverIn={showTipSoon}
         onHoverOut={hideTip}
@@ -732,12 +759,14 @@ function Card(
         {archiveButton}
       </Pressable>
     ) : (
-      <Pressable ref={cardRef} accessibilityLabel={node.title} focusable={false} onHoverIn={showTipSoon} onHoverOut={hideTip} onPressIn={hideTip} style={style}>
+      <Pressable ref={cardRef} accessibilityLabel={display.text} focusable={false} onHoverIn={showTipSoon} onHoverOut={hideTip} onPressIn={hideTip} style={style}>
         {content}
         {hideButton}
         {archiveButton}
       </Pressable>
     );
+  const extra = props.decorate?.(node);
+  const card = extra ? <View style={{ gap: 3, alignItems: "flex-start" }}>{bareCard}{extra}</View> : bareCard;
   if (!node.live) {
     return subagentPill ? (
       <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
@@ -885,15 +914,16 @@ function Dashes({
 
 const TREE_PAD_X = 16;
 
+function visibleInDensity(child: TowerNode, collapseSubagents: boolean, expanded: boolean) {
+  return !collapseSubagents || expanded || child.kind !== "subagent" || isLive(child.tower);
+}
+
 function treeDepth(
-  node: AgentNode,
+  node: TowerNode,
   collapseSubagents: boolean,
   expandedSubagents: Record<string, boolean>,
 ): number {
-  const children =
-    collapseSubagents && !expandedSubagents[node.agent.id]
-      ? node.children.filter((child) => child.kind !== "subagent")
-      : node.children;
+  const children = node.children.filter((child) => visibleInDensity(child, collapseSubagents, Boolean(expandedSubagents[node.agent.id])));
   if (!children.length) return 0;
   return (
     1 +
@@ -906,7 +936,7 @@ function treeDepth(
 }
 
 function expandedTreeWidth(
-  node: AgentNode,
+  node: TowerNode,
   compact: boolean,
   layout: DashboardDensityLayout,
   expandedSubagents: Record<string, boolean>,
@@ -1156,16 +1186,14 @@ function Tree(props: TreeProps & { root?: boolean; collapseRoot?: boolean }) {
     toggleSubagents,
   } = props;
   const subagents = useMemo(
-    () => node.children.filter((child) => child.kind === "subagent"),
+    () => node.children.filter((child) => child.kind === "subagent" && !isLive(child.tower)),
     [node.children],
   );
   const collapseSubagents = layout.collapseSubagents && subagents.length > 0;
   const subagentsExpanded = Boolean(expandedSubagents[node.agent.id]);
   const visibleChildren = useMemo(
     () =>
-      collapseSubagents && !subagentsExpanded
-        ? node.children.filter((child) => child.kind !== "subagent")
-        : node.children,
+      node.children.filter((child) => visibleInDensity(child, collapseSubagents, subagentsExpanded)),
     [collapseSubagents, subagentsExpanded, node.children],
   );
   const [height, setHeight] = useState(0);
@@ -1345,7 +1373,7 @@ export function useAgentsRefresh() {
 }
 
 /** Shared dashboard data: queries, subscriptions, animations and the archive mutation. Use once per screen or panel. */
-export function useDashboardData(showClosed: boolean) {
+export function useDashboardData(showClosed: boolean, graceMinutes = DEFAULT_GRACE_MINUTES) {
   const paseo = usePaseo();
   const client = useQueryClient();
   const archived = useMutation({
@@ -1458,6 +1486,22 @@ export function useDashboardData(showClosed: boolean) {
   }, [paseo, client]);
   useAgentsRefresh();
   const agents = useDashboardAgents(showClosed);
+  const [now, setNow] = useState(Date.now);
+  const [history, setHistory] = useState<ActivityHistory>(() => new Map());
+  useEffect(() => {
+    if (!agents.data) return;
+    const at = Date.now();
+    setHistory((previous) => trackActive(previous, agents.data.entries.map(({ agent }) => agent), at));
+    setNow(at);
+  }, [agents.data]);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 5_000);
+    return () => clearInterval(timer);
+  }, []);
+  const activityOf = useCallback((node: AgentNode) => {
+    const at = history.get(node.agent.id)?.at ?? Date.parse(node.agent.updatedAt ?? "");
+    return towerActivity(node.agent, Math.min(at, now), now, graceMinutes * 60_000);
+  }, [history, now, graceMinutes]);
   const workspaces = useQuery({
     queryKey: ["dashboard", "workspaces"],
     queryFn: () => paseo.workspaces.list(),
@@ -1485,7 +1529,7 @@ export function useDashboardData(showClosed: boolean) {
       ),
     [providers.data],
   );
-  return { paseo, agents, workspaces, archived, live, flow, glow, packet, defaultEfforts, icons };
+  return { paseo, agents, workspaces, archived, live, flow, glow, packet, defaultEfforts, icons, activityOf };
 }
 
 export type DashboardData = ReturnType<typeof useDashboardData>;
@@ -1622,12 +1666,10 @@ export function AgentDashboardView(props: {
   embedded?: boolean;
   /** Called with the dismissible session ids whenever they change. */
   reportClosed?: (ids: string[]) => void;
-  /** Only trees with an agent of this activity are shown; the unfiltered forest is reported through reportForest. */
-  activityFilter?: ActivityFilter;
   reportForest?: (forest: AgentForest) => void;
 }) {
   const { data, workspaceIds, state, setState, colors } = props;
-  const { paseo, agents, workspaces, archived, live, flow, glow, packet, defaultEfforts, icons } = data;
+  const { paseo, agents, workspaces, archived, live, flow, glow, packet, defaultEfforts, icons, activityOf } = data;
   const { t } = useTranslation(messages);
   const readRoster = useRpc(teamRosterRpc);
   const roster = useQuery({
@@ -1676,12 +1718,13 @@ export function AgentDashboardView(props: {
     defaultEfforts,
     roster.data,
   ]);
-  const { reportForest, activityFilter = "all" } = props;
+  const { reportForest } = props;
   useEffect(() => {
     reportForest?.(fullForest);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fullForest]);
-  const forest = useMemo(() => filterForest(fullForest, activityFilter), [fullForest, activityFilter]);
+  const expandedIdle = useMemo(() => new Set(state.expandedIdle), [state.expandedIdle]);
+  const forest = useMemo(() => towerForest(fullForest, state.filter, activityOf, expandedIdle), [fullForest, state.filter, activityOf, expandedIdle]);
   const closedIds = dismissibleIds(fullForest);
   const closedKey = closedIds.join("\n");
   const { reportClosed } = props;
@@ -1696,7 +1739,10 @@ export function AgentDashboardView(props: {
   >({});
   const toggleSubagents = (id: string) =>
     setExpandedSubagents((current) => ({ ...current, [id]: !current[id] }));
-  const layout = useMemo(() => densityLayout(state.density), [state.density]);
+  const layout = useMemo(() => {
+    const density = densityLayout(state.density);
+    return state.filter === "active" ? { ...density, collapseSubagents: false } : density;
+  }, [state.density, state.filter]);
   const widestTree = useMemo(
     () =>
       forest.trees.reduce(
@@ -1750,6 +1796,28 @@ export function AgentDashboardView(props: {
     subagentLabel: (count: number) => t("subagentCount", { count }),
     expandedSubagents,
     toggleSubagents,
+    decorate: (node: TowerNode) => (
+      <>
+        {node.tower === "grace" ? <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{t("tower.grace")}</Text> : null}
+        {node.idleCount > 0 ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: expandedIdle.has(node.agent.id) }}
+            onPress={() => setState({
+              ...state,
+              expandedIdle: expandedIdle.has(node.agent.id)
+                ? state.expandedIdle.filter((id) => id !== node.agent.id)
+                : [...state.expandedIdle, node.agent.id],
+            })}
+            style={{ paddingHorizontal: 6, paddingVertical: 3, borderColor: colors.border, borderWidth: 1, borderRadius: 6 }}
+          >
+            <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>
+              {expandedIdle.has(node.agent.id) ? t("tower.collapseIdle") : t("tower.idleFold", { count: node.idleCount })}
+            </Text>
+          </Pressable>
+        ) : null}
+      </>
+    ),
   };
   const content = (
     <>
@@ -1893,6 +1961,8 @@ export function AgentDashboard(props: PluginWorkspacePanelProps) {
       : [];
   }, [data.workspaces.data, props.workspaceId]);
   const [closedIds, setClosedIds] = useState<string[]>([]);
+  const [forest, setForest] = useState<AgentForest>({ trees: [], solo: [] });
+  const counts = towerCounts([forest], data.activityOf);
   return (
     <View style={{ flex: 1, backgroundColor: colors.surface0 }}>
       <View
@@ -1928,6 +1998,9 @@ export function AgentDashboard(props: PluginWorkspacePanelProps) {
           <DensityToggle colors={colors} state={state} setState={setState} />
         </View>
       </View>
+      <View style={{ paddingHorizontal: pad, paddingTop: 8 }}>
+        <ActivityFilters filter={state.filter} counts={counts} colors={colors} onChange={(filter) => setState({ ...state, filter })} />
+      </View>
       <ClosedControls colors={colors} state={state} setState={setState} closedIds={closedIds} pad={pad} />
       <AgentDashboardView
         data={data}
@@ -1939,7 +2012,33 @@ export function AgentDashboard(props: PluginWorkspacePanelProps) {
         compact={props.layout.compact}
         open={props.navigation ? (id: string) => props.navigation?.openAgent({ agentId: id }) : undefined}
         reportClosed={setClosedIds}
+        reportForest={setForest}
       />
+    </View>
+  );
+}
+
+export function ActivityFilters({ filter, counts, colors, onChange }: {
+  filter: TowerFilter;
+  counts: Record<TowerFilter, number>;
+  colors: Colors;
+  onChange: (filter: TowerFilter) => void;
+}) {
+  const { t } = useTranslation(messages);
+  return (
+    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+      {TOWER_FILTERS.map((id) => {
+        const selected = filter === id;
+        const label = id === "active" ? "tower.filterActive" : id === "all" ? "screen.filterAll" : `screen.${id}` as const;
+        return (
+          <Pressable key={id} accessibilityRole="button" accessibilityState={{ selected }} onPress={() => onChange(id)}
+            style={{ paddingHorizontal: 12, paddingVertical: 6, borderRadius: 14, backgroundColor: selected ? colors.accent : colors.surface1, borderWidth: 1, borderColor: selected ? colors.accent : colors.border }}>
+            <Text style={{ color: selected ? colors.accentForeground : colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
+              {t(label, { count: counts[id] })}
+            </Text>
+          </Pressable>
+        );
+      })}
     </View>
   );
 }

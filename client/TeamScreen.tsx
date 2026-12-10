@@ -6,15 +6,14 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AccessibilityInfo, ActivityIndicator, Animated, Easing, Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { withAlpha } from "../shared/color";
-import { activityCounts, awaitingResponseCount, filterForest, forestActivityCounts, type ActivityFilter, type AgentForest, type AgentNode } from "../shared/agent-tree";
+import { activityCounts, awaitingResponseCount, type AgentForest, type AgentNode } from "../shared/agent-tree";
+import { TOWER_FILTERS, towerCounts, towerForest } from "../shared/tower";
 import { messages } from "./i18n";
 import { teamDeleteRpc, teamProjectsRpc, teamReconnectRpc, teamRestoreRpc } from "../shared/rpc";
-import { AgentDashboardView, ClosedControls, DEFAULT_STATE, DensityToggle, useAgentsRefresh, useDashboardAgents, useDashboardData, type DashboardState } from "./AgentDashboard";
+import { ActivityFilters, AgentDashboardView, ClosedControls, DEFAULT_STATE, DensityToggle, useAgentsRefresh, useDashboardAgents, useDashboardData, type DashboardState } from "./AgentDashboard";
 import { Button, PROJECT_TEAMS_KEY, styles, TeamEditor } from "./TeamPanel";
 
 export const SCREEN_ID = "tower-team";
-
-const ACTIVITY_FILTERS: readonly ActivityFilter[] = ["all", "working", "awaiting", "idle"];
 
 /** Every project and its teams, refetched when the host's projects change. */
 function useProjectTeams() {
@@ -124,18 +123,17 @@ export function TeamScreen({ theme, layout, navigation, params, openTeamPanel }:
   const toast = useToast();
   const [projectId, setProjectId] = useState<string | null>(null);
   const [tab, setTab] = useState<"teams" | "agents">(params?.tab === "agents" ? "agents" : "teams");
-  const paramFilter = ACTIVITY_FILTERS.find((filter) => filter === params?.filter);
-  const [dashState, setDashState] = useState<DashboardState>(DEFAULT_STATE);
+  const paramFilter = TOWER_FILTERS.find((filter) => filter === params?.filter);
+  const [dashState, setDashState] = useState<DashboardState>({ ...DEFAULT_STATE, filter: paramFilter ?? DEFAULT_STATE.filter });
   const dashboard = useDashboardData(dashState.showClosed);
   const [closedByProject, setClosedByProject] = useState<Record<string, string[]>>({});
   const allAgents = useMemo(() => (dashboard.agents.data?.entries ?? []).map((entry) => entry.agent), [dashboard.agents.data]);
   const agentCounts = activityCounts(allAgents);
   const agentTotal = agentCounts.working + agentCounts.awaiting + agentCounts.idle;
-  const [activityFilter, setActivityFilter] = useState<ActivityFilter>(paramFilter ?? "all");
   // The sidebar badge opens this screen on the All agents tab with a filter, also when it is already open; `at` makes each press a new param set.
   useEffect(() => {
     if (params?.tab === "agents") setTab("agents");
-    if (paramFilter) setActivityFilter(paramFilter);
+    if (paramFilter) setDashState((state) => ({ ...state, filter: paramFilter }));
   }, [params?.tab, params?.at, paramFilter]);
   const [forestByProject, setForestByProject] = useState<Record<string, AgentForest>>({});
   const agentSections = useMemo(() => (projects.data ?? []).flatMap((project) => {
@@ -143,13 +141,14 @@ export function TeamScreen({ theme, layout, navigation, params, openTeamPanel }:
     const scope = new Set(ids);
     return allAgents.some((agent) => scope.has(agent.workspaceId ?? "") && (dashState.showClosed || !agent.archivedAt)) ? [{ project, ids }] : [];
   }), [projects.data, allAgents, dashState.showClosed]);
-  const counts = forestActivityCounts(agentSections.flatMap(({ project }) => forestByProject[project.id] ?? []));
-  // A section is shown unless its forest is known and has no tree matching the filter; hidden ones stay mounted so they keep reporting.
+  const counts = towerCounts(agentSections.flatMap(({ project }) => forestByProject[project.id] ?? []), dashboard.activityOf);
+  const filteredForests = useMemo(() => {
+    const expanded = new Set(dashState.expandedIdle);
+    return new Map(Object.entries(forestByProject).map(([id, forest]) => [id, towerForest(forest, dashState.filter, dashboard.activityOf, expanded)]));
+  }, [forestByProject, dashState.filter, dashState.expandedIdle, dashboard.activityOf]);
   const shownSections = agentSections.filter(({ project }) => {
-    const forest = forestByProject[project.id];
-    if (!forest) return activityFilter === "all";
-    const filtered = filterForest(forest, activityFilter);
-    return filtered.trees.length + filtered.solo.length > 0 || activityFilter === "all";
+    const forest = filteredForests.get(project.id);
+    return dashState.filter === "all" || Boolean(forest?.trees.length || forest?.solo.length);
   });
   const hiddenSections = agentSections.filter((section) => !shownSections.includes(section));
   // Shown sections fill the columns, each into the lightest one; a section's weight comes from its reported (filtered) forest.
@@ -157,8 +156,7 @@ export function TeamScreen({ theme, layout, navigation, params, openTeamPanel }:
   const sectionColumns: (typeof shownSections)[] = Array.from({ length: columns }, () => []);
   const sectionWeights = sectionColumns.map(() => 0);
   for (const section of shownSections) {
-    const forest = forestByProject[section.project.id];
-    const filtered = forest ? filterForest(forest, activityFilter) : undefined;
+    const filtered = filteredForests.get(section.project.id);
     const lightest = sectionWeights.indexOf(Math.min(...sectionWeights));
     sectionColumns[lightest]!.push(section);
     sectionWeights[lightest]! += 3 + (filtered ? [...filtered.trees, ...filtered.solo].reduce((sum, node) => sum + countNodes(node), 0) : 0);
@@ -338,7 +336,6 @@ export function TeamScreen({ theme, layout, navigation, params, openTeamPanel }:
                       compact={layout.compact}
                       open={navigation ? (id: string) => navigation.openAgent({ agentId: id }) : undefined}
                       embedded
-                      activityFilter={activityFilter}
                       reportForest={(forest) => setForestByProject((current) => current[project.id] === forest ? current : { ...current, [project.id]: forest })}
                       reportClosed={(closed) => setClosedByProject((current) => current[project.id]?.join("\n") === closed.join("\n") ? current : { ...current, [project.id]: closed })}
                     />
@@ -367,21 +364,7 @@ export function TeamScreen({ theme, layout, navigation, params, openTeamPanel }:
       {tab === "agents" ? (
         <>
           <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
-            <View style={[s.row, { gap: 8 }]}>
-              {(["all", "working", "awaiting", "idle"] as const).map((id) => (
-                <Pressable
-                  key={id}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: activityFilter === id }}
-                  onPress={() => setActivityFilter(id)}
-                  style={{ paddingHorizontal: 12, paddingVertical: 6, borderRadius: 14, backgroundColor: activityFilter === id ? theme.colors.accent : theme.colors.surface1, borderWidth: 1, borderColor: activityFilter === id ? theme.colors.accent : theme.colors.border }}
-                >
-                  <Text style={{ color: activityFilter === id ? theme.colors.accentForeground : theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
-                    {t(id === "all" ? "screen.filterAll" : `screen.${id}`, { count: counts[id] })}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
+            <ActivityFilters filter={dashState.filter} counts={counts} colors={theme.colors} onChange={(filter) => setDashState({ ...dashState, filter })} />
             <View style={{ marginLeft: "auto", flexDirection: "row", alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end", gap: 12 }}>
               <DensityToggle colors={theme.colors} state={dashState} setState={setDashState} />
               <View style={{ marginTop: -12 }}>
