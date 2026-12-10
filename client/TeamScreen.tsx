@@ -12,6 +12,7 @@ import { messages } from "./i18n";
 import { teamDeleteRpc, teamProjectsRpc, teamReconnectRpc, teamRestoreRpc } from "../shared/rpc";
 import { ActivityFilters, AgentDashboardView, ClosedControls, DEFAULT_STATE, DensityToggle, useAgentsRefresh, useDashboardAgents, useDashboardData, type DashboardState } from "./AgentDashboard";
 import { Button, PROJECT_TEAMS_KEY, styles, TeamEditor } from "./TeamPanel";
+import { QuotaToggle, TowerQuotaPanel, useQuotaPanel } from "./TowerQuotaPanel";
 
 export const SCREEN_ID = "tower-team";
 
@@ -119,6 +120,7 @@ export function TeamScreen({ theme, host, layout, navigation, params, openTeamPa
   const { t } = useTranslation(messages);
   const projects = useProjectTeams();
   const [listWidth, setListWidth] = useState(0);
+  const screenScroll = useRef<ScrollView>(null);
   const columns = layout.compact || listWidth < 720 ? 1 : listWidth < 1120 ? 2 : 3;
   const toast = useToast();
   const [projectId, setProjectId] = useState<string | null>(null);
@@ -126,6 +128,7 @@ export function TeamScreen({ theme, host, layout, navigation, params, openTeamPa
   const paramFilter = TOWER_FILTERS.find((filter) => filter === params?.filter);
   const [dashState, setDashState] = useState<DashboardState>({ ...DEFAULT_STATE, filter: paramFilter ?? DEFAULT_STATE.filter });
   const dashboard = useDashboardData(dashState.showClosed, host.id, tab === "agents" && projectId === null);
+  const quotaPanel = useQuotaPanel(dashboard.usage);
   const [closedByProject, setClosedByProject] = useState<Record<string, string[]>>({});
   const allAgents = useMemo(() => (dashboard.agents.data?.entries ?? []).map((entry) => entry.agent), [dashboard.agents.data]);
   const agentCounts = activityCounts(allAgents);
@@ -141,6 +144,10 @@ export function TeamScreen({ theme, host, layout, navigation, params, openTeamPa
     const scope = new Set(ids);
     return allAgents.some((agent) => scope.has(agent.workspaceId ?? "") && (dashState.showClosed || !agent.archivedAt)) ? [{ project, ids }] : [];
   }), [projects.data, allAgents, dashState.showClosed]);
+  const scopedAgents = useMemo(() => {
+    const workspaces = new Set(agentSections.flatMap(({ ids }) => ids));
+    return allAgents.filter((agent) => workspaces.has(agent.workspaceId ?? ""));
+  }, [agentSections, allAgents]);
   const counts = towerCounts(agentSections.flatMap(({ project }) => forestByProject[project.id] ?? []), dashboard.activityOf);
   const filteredForests = useMemo(() => {
     const expanded = new Set(dashState.expandedIdle);
@@ -336,13 +343,15 @@ export function TeamScreen({ theme, host, layout, navigation, params, openTeamPa
                       compact={layout.compact}
                       open={navigation ? (id: string) => navigation.openAgent({ agentId: id }) : undefined}
                       embedded
+                      quotaPanel={quotaPanel}
+                      onRequestQuota={() => screenScroll.current?.scrollTo({ y: 0, animated: true })}
                       reportForest={(forest) => setForestByProject((current) => current[project.id] === forest ? current : { ...current, [project.id]: forest })}
                       reportClosed={(closed) => setClosedByProject((current) => current[project.id]?.join("\n") === closed.join("\n") ? current : { ...current, [project.id]: closed })}
                     />
                   </View>
   );
   return (
-    <ScrollView style={s.screen} contentContainerStyle={s.body}>
+    <ScrollView ref={screenScroll} style={s.screen} contentContainerStyle={s.body}>
       <Text style={[s.title, { fontSize: 20, fontWeight: "700" }]}>{t("screen.title")}</Text>
       <View style={{ flexDirection: "row", borderBottomWidth: 1, borderBottomColor: theme.colors.border }}>
         {(["teams", "agents"] as const).map((id) => (
@@ -367,11 +376,17 @@ export function TeamScreen({ theme, host, layout, navigation, params, openTeamPa
             <ActivityFilters filter={dashState.filter} counts={counts} colors={theme.colors} onChange={(filter) => setDashState({ ...dashState, filter })} />
             <View style={{ marginLeft: "auto", flexDirection: "row", alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end", gap: 12 }}>
               <DensityToggle colors={theme.colors} state={dashState} setState={setDashState} />
+              <QuotaToggle colors={theme.colors} panel={quotaPanel} />
               <View style={{ marginTop: -12 }}>
                 <ClosedControls colors={theme.colors} state={dashState} setState={setDashState} closedIds={closedIds} pad={0} />
               </View>
             </View>
           </View>
+          {quotaPanel.open ? (
+            <TowerQuotaPanel colors={theme.colors} panel={quotaPanel} usage={dashboard.usage} agents={scopedAgents}
+              onOpenAgent={navigation ? (agentId) => navigation.openAgent({ agentId }) : undefined}
+              onReveal={() => setDashState({ ...dashState, filter: "all" })} />
+          ) : null}
           {agentSections.length > 0 && shownSections.length === 0 ? <Text style={s.muted}>{t("screen.noMatchingAgents")}</Text> : null}
           <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 12 }} onLayout={(event) => {
             const width = Math.round(event.nativeEvent.layout.width);

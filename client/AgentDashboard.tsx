@@ -34,6 +34,7 @@ import {
 } from "../shared/subagents";
 import { messages } from "./i18n";
 import { routeLabels, TowerAgentDetails, useTowerUsage } from "./TowerAgentDetails";
+import { QuotaToggle, TowerQuotaPanel, useQuotaPanel, type QuotaPanelState } from "./TowerQuotaPanel";
 
 const RED = "#ff5a5f";
 const GLOW = "#ff9a9d";
@@ -71,6 +72,7 @@ type TreeProps = {
   expandedSubagents: Record<string, boolean>;
   toggleSubagents: (id: string) => void;
   routeReason: (node: TowerNode) => string | undefined;
+  highlighted: (node: TowerNode) => boolean;
   decorate?: (node: TowerNode) => ReactNode;
 };
 
@@ -701,9 +703,9 @@ function Card(
       : !layout.autoWidth && !layout.showChips
         ? 3
         : layout.gap,
-    borderWidth: 1,
+    borderWidth: props.highlighted(node) ? 2 : 1,
     borderStyle: (!layout.showChips && node.waiting) || node.tower === "grace" ? ("dashed" as const) : undefined,
-    borderColor: node.live
+    borderColor: props.highlighted(node) ? colors.accent : node.live
       ? RED
       : node.delegating
         ? AMBER
@@ -1671,6 +1673,9 @@ export function AgentDashboardView(props: {
   compact: boolean;
   open?: (id: string) => void;
   embedded?: boolean;
+  quotaPanel?: QuotaPanelState;
+  quotaContent?: ReactNode;
+  onRequestQuota?: () => void;
   /** Called with the dismissible session ids whenever they change. */
   reportClosed?: (ids: string[]) => void;
   reportForest?: (forest: AgentForest) => void;
@@ -1741,6 +1746,7 @@ export function AgentDashboardView(props: {
   }, [closedKey]);
   const pad = props.compact || props.embedded ? 16 : 24;
   const [panelWidth, setPanelWidth] = useState(0);
+  const scroll = useRef<ScrollView>(null);
   const [expandedSubagents, setExpandedSubagents] = useState<
     Record<string, boolean>
   >({});
@@ -1807,10 +1813,16 @@ export function AgentDashboardView(props: {
     routeReason: (node: TowerNode) => node.waiting ? undefined : t("tower.routeReason", {
       reason: t(routeLabels(usage.config.magpieEnabled, usage.sessions.get(node.agent.id)).reason),
     }),
+    highlighted: (node: TowerNode) => !node.waiting && Boolean(props.quotaPanel?.matches(node.agent)),
     decorate: (node: TowerNode) => node.waiting ? null : (
       <>
         <TowerAgentDetails node={node} colors={colors} magpieEnabled={usage.config.magpieEnabled}
-          session={usage.sessions.get(node.agent.id)} group={node.model !== null && usage.groups.has(node.model)} />
+          session={usage.sessions.get(node.agent.id)} group={node.model !== null && usage.groups.has(node.model)}
+          onShowQuota={props.quotaPanel && !node.agent.subagent ? () => {
+            props.quotaPanel?.showAgent(node);
+            props.onRequestQuota?.();
+            scroll.current?.scrollTo({ y: 0, animated: true });
+          } : undefined} />
         {node.tower === "grace" ? <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{t("tower.grace")}</Text> : null}
         {node.idleCount > 0 ? (
           <Pressable
@@ -1834,6 +1846,11 @@ export function AgentDashboardView(props: {
   };
   const content = (
     <>
+          {props.quotaContent ? (
+            <View style={{ width: panelWidth ? Math.max(0, panelWidth - pad * 2) : undefined, maxWidth: 760 }}>
+              {props.quotaContent}
+            </View>
+          ) : null}
           {agents.isLoading || workspaces.isLoading ? (
             <Loading />
           ) : agents.error || workspaces.error ? (
@@ -1935,6 +1952,7 @@ export function AgentDashboardView(props: {
           <View style={{ flexGrow: 1, flexShrink: 0, padding: pad, gap: 16 }}>{content}</View>
         ) : (
           <ScrollView
+            ref={scroll}
             style={{ flexGrow: 1, flexShrink: 0 }}
             contentContainerStyle={{
               padding: pad,
@@ -1962,6 +1980,7 @@ export function AgentDashboard(props: PluginWorkspacePanelProps) {
   const { t } = useTranslation(messages);
   const [state, setState] = useTabState(props.tab, stateSchema, DEFAULT_STATE);
   const data = useDashboardData(state.showClosed, props.host.id);
+  const quotaPanel = useQuotaPanel(data.usage);
   const colors = props.theme.colors;
   const pad = props.layout.compact ? 16 : 24;
   const workspaceIds = useMemo(() => {
@@ -1976,6 +1995,11 @@ export function AgentDashboard(props: PluginWorkspacePanelProps) {
   const [closedIds, setClosedIds] = useState<string[]>([]);
   const [forest, setForest] = useState<AgentForest>({ trees: [], solo: [] });
   const counts = towerCounts([forest], data.activityOf);
+  const scopedAgents = useMemo(() => {
+    const scope = new Set(workspaceIds);
+    return (data.agents.data?.entries ?? []).flatMap(({ agent }) => scope.has(agent.workspaceId ?? "") ? [agent] : []);
+  }, [data.agents.data, workspaceIds]);
+  const openAgent = props.navigation ? (id: string) => props.navigation?.openAgent({ agentId: id }) : undefined;
   return (
     <View style={{ flex: 1, backgroundColor: colors.surface0 }}>
       <View
@@ -2009,6 +2033,7 @@ export function AgentDashboard(props: PluginWorkspacePanelProps) {
           }}
         >
           <DensityToggle colors={colors} state={state} setState={setState} />
+          <QuotaToggle colors={colors} panel={quotaPanel} />
         </View>
       </View>
       <View style={{ paddingHorizontal: pad, paddingTop: 8 }}>
@@ -2023,7 +2048,12 @@ export function AgentDashboard(props: PluginWorkspacePanelProps) {
         setState={setState}
         colors={colors}
         compact={props.layout.compact}
-        open={props.navigation ? (id: string) => props.navigation?.openAgent({ agentId: id }) : undefined}
+        open={openAgent}
+        quotaPanel={quotaPanel}
+        quotaContent={quotaPanel.open ? (
+          <TowerQuotaPanel panel={quotaPanel} usage={data.usage} colors={colors} agents={scopedAgents} onOpenAgent={openAgent}
+            onReveal={() => setState({ ...state, filter: "all" })} />
+        ) : undefined}
         reportClosed={setClosedIds}
         reportForest={setForest}
       />

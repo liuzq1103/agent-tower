@@ -3,8 +3,10 @@ import { AgentDashboard } from "./client/AgentDashboard";
 import { messages } from "./client/i18n";
 import { TeamPanel } from "./client/TeamPanel";
 import { SCREEN_ID, TeamScreen, TeamSidebarItem } from "./client/TeamScreen";
+import { TowerSettings } from "./client/TowerSettings";
 
 export default function contribute(client: PluginClientContext) {
+  client.addSettingsScreen({ id: "tower-settings", title: messages.message("tower.settings"), icon: "Settings", Component: TowerSettings });
   client.addWorkspacePanel({ id: "tower-dashboard", title: messages.message("dashboardTitle"), icon: "Network", locations: ["workspace", "explorer"], Component: AgentDashboard });
   client.addWorkspacePanel({ id: "tower-team", title: messages.message("panelTitle"), icon: "Users", locations: ["workspace"], Component: TeamPanel });
   client.addScreen({ id: SCREEN_ID, title: messages.message("commandTitle"), Component: (props) => <TeamScreen {...props} openTeamPanel={(workspaceId) => client.openPanel("tower-team", { workspaceId })} /> });

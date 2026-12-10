@@ -32,12 +32,13 @@ export function routeLabels(magpieEnabled: boolean, session: LinkedSession | und
   return { badge: "tower.nativeUsage", reason: "tower.routeNative" } as const;
 }
 
-export function TowerAgentDetails({ node, colors, magpieEnabled, session, group }: {
+export function TowerAgentDetails({ node, colors, magpieEnabled, session, group, onShowQuota }: {
   node: AgentNode;
   colors: Colors;
   magpieEnabled: boolean;
   session?: LinkedSession;
   group: boolean;
+  onShowQuota?: () => void;
 }) {
   const { t } = useTranslation(messages);
   const [open, setOpen] = useState(false);
@@ -96,6 +97,11 @@ export function TowerAgentDetails({ node, colors, magpieEnabled, session, group 
                   session.retries === null ? null : t("tower.retryCount", { count: session.retries })].filter(Boolean).join(" · ")}
               </Text> : null}
             </>
+          ) : null}
+          {onShowQuota ? (
+            <Pressable accessibilityRole="button" onPress={onShowQuota} style={{ alignSelf: "flex-start", paddingVertical: 5 }}>
+              <Text style={{ color: colors.accent, fontSize: 12, fontWeight: "600" }}>{t("tower.showQuota")}</Text>
+            </Pressable>
           ) : null}
         </View>
       ) : null}
