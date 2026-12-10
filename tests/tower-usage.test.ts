@@ -1,0 +1,112 @@
+import type { PluginHandlerContext } from "@getpaseo/plugin/server";
+import { describe, expect, it, vi } from "vitest";
+import { createUsageReader, linkSessions, magpieAdapter } from "../server/tower-usage";
+import { defaultTowerSettings } from "../shared/tower-settings";
+import { towerUsageRpc } from "../shared/tower-usage";
+
+type Paseo = PluginHandlerContext["paseo"];
+const timestamp = "2026-01-01T12:00:00Z";
+const fixturePaseo = () => ({
+  providers: { listUsage: vi.fn(async () => ({
+    fetchedAt: timestamp,
+    providers: [{
+      providerId: "codex",
+      displayName: "Codex",
+      status: "available",
+      planLabel: null,
+      windows: [{ id: "weekly", label: "Weekly", usedPct: 30 }],
+    }],
+  })) },
+  agents: { list: vi.fn(async () => ({ entries: [{
+    agent: { id: "host-agent", persistence: { sessionId: "provider-session", provider: "codex" } },
+  }] })) },
+});
+
+const fixtureAgent = (id: string, sessionId: string) => ({ id, persistence: { sessionId, provider: "codex" } });
+const fixtures: Record<string, unknown> = {
+  "/api/hello": { name: "magpie", version: "fixture" },
+  "/v1/models": { data: [{ id: "example/model", display_name: "Model" }, { id: "group/example", type: "group" }] },
+  "/v1/magpie/quotas?kept=1": { data: [{
+    provider: "example",
+    name: "Example",
+    user: "person@example.com",
+    rawPrivateField: "private sentinel",
+    windows: [{ name: "Daily", remaining: 0, resetsAt: timestamp }],
+  }] },
+  "/v1/magpie/usage": { sessions: [
+    { id: "provider-session", calls: 3, input: 21, cache_read: 0, agent: "private sentinel" },
+    { id: "different-provider-session", calls: 5, agent: "host-agent" },
+  ], sessionCount: 2 },
+};
+
+function gateway(available = fixtures) {
+  return vi.fn<typeof fetch>(async (url) => {
+    const { pathname, search } = new URL(String(url));
+    return pathname + search in available ? Response.json(available[pathname + search]) : new Response(null, { status: 404 });
+  });
+}
+
+describe("Tower usage sources", () => {
+  it("reads native usage with zero Magpie requests by default", async () => {
+    const fetcher = gateway();
+    const paseo = fixturePaseo();
+    const result = await createUsageReader(fetcher)(paseo as unknown as Paseo, defaultTowerSettings);
+    expect(result.magpie.status).toBe("off");
+    expect(result.native.quotas[0]?.windows[0]?.remainingPct).toBe(70);
+    expect(paseo.agents.list).not.toHaveBeenCalled();
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(towerUsageRpc.output.safeParse(result).success).toBe(true);
+  });
+
+  it("uses only loopback GET with redirects disabled and returns sanitized, exact matches", async () => {
+    const fetcher = gateway();
+    const paseo = fixturePaseo() as unknown as Paseo;
+    const read = createUsageReader(fetcher);
+    const enabled = { ...defaultTowerSettings, magpieEnabled: true };
+    const [result, again] = await Promise.all([read(paseo, enabled), read(paseo, enabled)]);
+    expect(fetcher).toHaveBeenCalledTimes(4);
+    for (const [url, init] of fetcher.mock.calls) {
+      expect(new URL(String(url)).origin).toBe("http://127.0.0.1:3425");
+      expect(init).toMatchObject({ method: "GET", redirect: "error", credentials: "omit" });
+    }
+    expect(result).toEqual(again);
+    expect(result.magpie).toMatchObject({
+      status: "ready",
+      quotas: [{ account: expect.stringMatching(/^account-[a-f0-9]{10}$/), windows: [{ remainingPct: 0 }] }],
+      models: [{ id: "example/model", group: false }, { id: "group/example", group: true }],
+      sessions: [{ agentId: "host-agent", calls: 3, input: 21, output: null, cachedInput: 0 }],
+    });
+    expect(JSON.stringify(result)).not.toMatch(/person@example\.com|private sentinel|provider-session/);
+    expect(towerUsageRpc.output.safeParse(result).success).toBe(true);
+    expect((await read(paseo, defaultTowerSettings)).magpie.status).toBe("off");
+    expect(fetcher).toHaveBeenCalledTimes(4);
+  });
+
+  it("preserves quota rows when the aggregate is malformed", async () => {
+    const source = await magpieAdapter(3425, gateway({ ...fixtures, "/v1/magpie/usage": {} })).read();
+    expect(source.status).toBe("partial");
+    expect(source.quotas).toHaveLength(1);
+    expect(source.rawSessions).toEqual([]);
+    expect(source.sessionCount).toBeNull();
+  });
+
+  it("continues with native quota when the configured Magpie endpoint is unreachable", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockRejectedValue(new TypeError("connection failed"));
+    const read = createUsageReader(fetcher);
+    const result = await read(fixturePaseo() as unknown as Paseo, { ...defaultTowerSettings, magpieEnabled: true });
+    expect(result.native.status).toBe("available");
+    expect(result.magpie.status).toBe("offline");
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it("omits ambiguous IDs and exact matches whose session has duplicate rows", () => {
+    const agents = [
+      fixtureAgent("one", "shared"),
+      fixtureAgent("two", "shared"),
+      fixtureAgent("three", "unique"),
+      fixtureAgent("four", "duplicate"),
+    ];
+    const sessions = ["shared", "uni", "Unique", "unique ", "unique", "duplicate", "duplicate"].map((id) => ({ id, calls: 1 }));
+    expect(linkSessions(agents, sessions).map(({ agentId }) => agentId)).toEqual(["three"]);
+  });
+});

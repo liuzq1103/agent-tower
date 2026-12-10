@@ -6,12 +6,12 @@ Fork of `gyuha/paseo-agent-team` (MIT) developed locally as an independent Paseo
 
 - [x] M0 Recon, init, feasibility gate (PASSED)
 - [x] M1 Layer 1 (active filter, grace state machine, tree keep-alive, `+N idle` fold, title fix)
-- [ ] M2 Server aggregation engine (DataSourceAdapter, Layer 2, Layer 3 + linking)
+- [x] M2 Server aggregation engine (DataSourceAdapter, Layer 2, Layer 3 + linking)
 - [ ] M3 Area A UI (model/route badges, hover reasons, detail layer)
 - [ ] M4 Area B quota panel + linking
 - [ ] M5 Archive + end-to-end + history review
 
-**Current checkpoint:** M1 implemented and verified using TypeScript, Vitest and a local Paseo bundle reload.
+**Current checkpoint:** M2 adapter, session matching and settings RPC tested. Start M3 with the Area A dashboard.
 
 **First step on resume:** `cd <repo-root>`; `npm install` (if `node_modules` missing); run `npm run typecheck && npx vitest run`; then continue the first unchecked milestone above. Read "Design decisions" first.
 
@@ -29,7 +29,7 @@ Fork of `gyuha/paseo-agent-team` (MIT) developed locally as an independent Paseo
 - Magpie: config at `~/.config/magpie/settings.json` exists but contains **no host/port field** → default `127.0.0.1:3425`. Probed without any credential:
   - `GET /api/hello` 200 `{name, version}` (online check)
   - `GET /v1/models` 200 `{data:[{id, display_name, owned_by, type, context_window, …}]}` (model set; all `type: model`, no group entries seen)
-  - `GET /v1/magpie/quotas[?kept=1]` 200 `{data:[{provider, name, kind, plan, user, windows:[{name, used, remaining, resetsAt}], readAt, lastServedAt}]}` (`user` is an account identifier → never forwarded; mapped to `account-N`)
+  - `GET /v1/magpie/quotas[?kept=1]` 200 `{data:[{provider, name, kind, plan, user, windows:[{name, used, remaining, resetsAt}], readAt, lastServedAt}]}` (`user` stays server-side; the UI receives a pseudonym that is stable for the plugin process)
   - `GET /v1/magpie/usage` 200 aggregate stats incl. `sessions[{id, agent, calls, errors, retried, …}]`, `models[]`, `accounts[]`.
   - `/api/quotas?kept=1` → 404 (assumption was wrong; real path is `/v1/magpie/quotas`).
   - No auth required for the above on this machine.
@@ -60,3 +60,4 @@ Fork of `gyuha/paseo-agent-team` (MIT) developed locally as an independent Paseo
 
 - 2026-12-09: Single model throughout; no sub-agents.
 - M1: Both dashboard entry points default to Active. A five-minute grace period starts at the observed transition to idle. Opened idle branches retain their original order. Prompt-based title hints are clipped client-side and kept in memory for the lifetime of the displayed card query. Timeline pagination is bounded and uses the other title fallbacks when the beginning is unavailable.
+- M2: Native provider quota is always available as a source. Optional Magpie uses only the configured IPv4 loopback port and four verified GET endpoints. The adapter uses short timeouts, a bounded response body and a 30-second single-flight cache. Session counters link only through a unique full ID match, and no account or provider session identifiers leave the server. Claude MiniMax completed a read-only design review.
