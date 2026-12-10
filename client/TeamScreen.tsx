@@ -114,7 +114,7 @@ export function TeamSidebarItem({ currentScreen, openScreen, theme }: PluginSide
 }
 
 /** Browse every project's agent teams, open an existing team's panel, or create a new team. */
-export function TeamScreen({ theme, layout, navigation, params, openTeamPanel }: PluginScreenProps & { openTeamPanel?: (workspaceId: string) => void }) {
+export function TeamScreen({ theme, host, layout, navigation, params, openTeamPanel }: PluginScreenProps & { openTeamPanel?: (workspaceId: string) => void }) {
   const s = useMemo(() => styles(theme.colors, layout.compact), [theme, layout.compact]);
   const { t } = useTranslation(messages);
   const projects = useProjectTeams();
@@ -125,7 +125,7 @@ export function TeamScreen({ theme, layout, navigation, params, openTeamPanel }:
   const [tab, setTab] = useState<"teams" | "agents">(params?.tab === "agents" ? "agents" : "teams");
   const paramFilter = TOWER_FILTERS.find((filter) => filter === params?.filter);
   const [dashState, setDashState] = useState<DashboardState>({ ...DEFAULT_STATE, filter: paramFilter ?? DEFAULT_STATE.filter });
-  const dashboard = useDashboardData(dashState.showClosed);
+  const dashboard = useDashboardData(dashState.showClosed, host.id, tab === "agents" && projectId === null);
   const [closedByProject, setClosedByProject] = useState<Record<string, string[]>>({});
   const allAgents = useMemo(() => (dashboard.agents.data?.entries ?? []).map((entry) => entry.agent), [dashboard.agents.data]);
   const agentCounts = activityCounts(allAgents);

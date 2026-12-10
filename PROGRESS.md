@@ -7,11 +7,11 @@ Fork of `gyuha/paseo-agent-team` (MIT) developed locally as an independent Paseo
 - [x] M0 Recon, init, feasibility gate (PASSED)
 - [x] M1 Layer 1 (active filter, grace state machine, tree keep-alive, `+N idle` fold, title fix)
 - [x] M2 Server aggregation engine (DataSourceAdapter, Layer 2, Layer 3 + linking)
-- [ ] M3 Area A UI (model/route badges, hover reasons, detail layer)
+- [x] M3 Area A UI (model/route badges, hover reasons, detail layer)
 - [ ] M4 Area B quota panel + linking
 - [ ] M5 Archive + end-to-end + history review
 
-**Current checkpoint:** M2 adapter, session matching and settings RPC tested. Start M3 with the Area A dashboard.
+**Current checkpoint:** M3 dashboard cards and M2 adapter are implemented and the plugin reloads. Start M4 with the quota panel and host settings screen.
 
 **First step on resume:** `cd <repo-root>`; `npm install` (if `node_modules` missing); run `npm run typecheck && npx vitest run`; then continue the first unchecked milestone above. Read "Design decisions" first.
 
@@ -61,3 +61,4 @@ Fork of `gyuha/paseo-agent-team` (MIT) developed locally as an independent Paseo
 - 2026-12-09: Single model throughout; no sub-agents.
 - M1: Both dashboard entry points default to Active. A five-minute grace period starts at the observed transition to idle. Opened idle branches retain their original order. Prompt-based title hints are clipped client-side and kept in memory for the lifetime of the displayed card query. Timeline pagination is bounded and uses the other title fallbacks when the beginning is unavailable.
 - M2: Native provider quota is always available as a source. Optional Magpie uses only the configured IPv4 loopback port and four verified GET endpoints. The adapter uses short timeouts, a bounded response body and a 30-second single-flight cache. Session counters link only through a unique full ID match, and no account or provider session identifiers leave the server. Claude MiniMax completed a read-only design review.
+- M3: Both dashboard entry points display route evidence beside configured models. Hover and expandable details distinguish last-turn Paseo data from cumulative Magpie session data. Routing groups appear only when explicitly typed by the catalog. No actual model, fallback or cache-sticky reason is inferred from separate aggregates.

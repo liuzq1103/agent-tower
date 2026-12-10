@@ -16,7 +16,7 @@ import {
 import { z } from "zod";
 import { withAlpha } from "../shared/color";
 import { buildAgentForest, canArchive, canDismiss, dismissibleIds, type AgentForest, titleParts, type AgentNode } from "../shared/agent-tree";
-import { clip, DEFAULT_GRACE_MINUTES, displayTitle, isLive, isPlaceholderTitle, TOWER_FILTERS, towerActivity, towerCounts, towerForest, trackActive, type ActivityHistory, type TowerFilter, type TowerNode } from "../shared/tower";
+import { clip, displayTitle, isLive, isPlaceholderTitle, TOWER_FILTERS, towerActivity, towerCounts, towerForest, trackActive, type ActivityHistory, type TowerFilter, type TowerNode } from "../shared/tower";
 import {
   DASHBOARD_DENSITIES,
   DEFAULT_DENSITY,
@@ -33,6 +33,7 @@ import {
   type ProviderSubagent,
 } from "../shared/subagents";
 import { messages } from "./i18n";
+import { routeLabels, TowerAgentDetails, useTowerUsage } from "./TowerAgentDetails";
 
 const RED = "#ff5a5f";
 const GLOW = "#ff9a9d";
@@ -50,6 +51,7 @@ export const DEFAULT_STATE: DashboardState = { showClosed: false, dismissed: [],
 type Colors = PluginWorkspacePanelProps["theme"]["colors"];
 type TreeProps = {
   node: TowerNode;
+  hostId: string;
   colors: Colors;
   compact: boolean;
   layout: DashboardDensityLayout;
@@ -68,13 +70,14 @@ type TreeProps = {
   subagentLabel: (count: number) => string;
   expandedSubagents: Record<string, boolean>;
   toggleSubagents: (id: string) => void;
+  routeReason: (node: TowerNode) => string | undefined;
   decorate?: (node: TowerNode) => ReactNode;
 };
 
-function usePromptHint(node: TowerNode) {
+function usePromptHint(node: TowerNode, hostId: string) {
   const paseo = usePaseo();
   return useQuery({
-    queryKey: ["dashboard", "title-hint", node.agent.id, node.agent.status],
+    queryKey: ["agent-tower", "title-hint", hostId, node.agent.id, node.agent.status],
     enabled: !node.waiting && !node.agent.subagent && !node.agent.archivedAt && isPlaceholderTitle(node.agent.title),
     staleTime: 60_000,
     gcTime: 0,
@@ -350,7 +353,9 @@ function Card(
     tipTimer.current = setTimeout(() => {
       tipTimer.current = null;
       cardRef.current?.measureInWindow((x, y, width, height) => {
-        tooltips?.show({ key: tipKey, name: title.name, id: title.id, meta: [node.model, node.effort, node.mode].filter(Boolean).join(" · "), x, y, width, height, rootWidth: 0, rootHeight: 0, tipWidth: 0, tipHeight: 0, shown: true });
+        const model = [node.model, node.effort, node.mode].filter(Boolean).join(" · ");
+        const meta = [model, props.routeReason(node)].filter(Boolean).join("\n");
+        tooltips?.show({ key: tipKey, name: title.name, id: title.id, meta, x, y, width, height, rootWidth: 0, rootHeight: 0, tipWidth: 0, tipHeight: 0, shown: true });
       });
     }, 1000);
   };
@@ -387,7 +392,7 @@ function Card(
       </Pressable>
     ) : null;
 
-  const prompt = usePromptHint(node);
+  const prompt = usePromptHint(node, props.hostId);
   const display = displayTitle({ ...node, children: [...node.children, ...node.folded] }, prompt.data);
   const briefLabel = display.text;
   const title = titleParts(display.text);
@@ -1373,8 +1378,10 @@ export function useAgentsRefresh() {
 }
 
 /** Shared dashboard data: queries, subscriptions, animations and the archive mutation. Use once per screen or panel. */
-export function useDashboardData(showClosed: boolean, graceMinutes = DEFAULT_GRACE_MINUTES) {
+export function useDashboardData(showClosed: boolean, hostId: string, usageEnabled = true) {
   const paseo = usePaseo();
+  const usage = useTowerUsage(hostId, usageEnabled);
+  const graceMinutes = usage.config.graceMinutes;
   const client = useQueryClient();
   const archived = useMutation({
     mutationFn: (id: string) => paseo.agents.ref(id).archive(),
@@ -1529,7 +1536,7 @@ export function useDashboardData(showClosed: boolean, graceMinutes = DEFAULT_GRA
       ),
     [providers.data],
   );
-  return { paseo, agents, workspaces, archived, live, flow, glow, packet, defaultEfforts, icons, activityOf };
+  return { paseo, agents, workspaces, archived, live, flow, glow, packet, defaultEfforts, icons, activityOf, usage, hostId };
 }
 
 export type DashboardData = ReturnType<typeof useDashboardData>;
@@ -1669,7 +1676,7 @@ export function AgentDashboardView(props: {
   reportForest?: (forest: AgentForest) => void;
 }) {
   const { data, workspaceIds, state, setState, colors } = props;
-  const { paseo, agents, workspaces, archived, live, flow, glow, packet, defaultEfforts, icons, activityOf } = data;
+  const { paseo, agents, workspaces, archived, live, flow, glow, packet, defaultEfforts, icons, activityOf, usage } = data;
   const { t } = useTranslation(messages);
   const readRoster = useRpc(teamRosterRpc);
   const roster = useQuery({
@@ -1763,6 +1770,7 @@ export function AgentDashboardView(props: {
   const collapseRoot =
     panelWidth > 0 && widestTree > panelWidth - (pad + TREE_PAD_X) * 2;
   const treeProps = {
+    hostId: data.hostId,
     colors,
     compact: props.compact,
     layout,
@@ -1796,8 +1804,13 @@ export function AgentDashboardView(props: {
     subagentLabel: (count: number) => t("subagentCount", { count }),
     expandedSubagents,
     toggleSubagents,
-    decorate: (node: TowerNode) => (
+    routeReason: (node: TowerNode) => node.waiting ? undefined : t("tower.routeReason", {
+      reason: t(routeLabels(usage.config.magpieEnabled, usage.sessions.get(node.agent.id)).reason),
+    }),
+    decorate: (node: TowerNode) => node.waiting ? null : (
       <>
+        <TowerAgentDetails node={node} colors={colors} magpieEnabled={usage.config.magpieEnabled}
+          session={usage.sessions.get(node.agent.id)} group={node.model !== null && usage.groups.has(node.model)} />
         {node.tower === "grace" ? <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{t("tower.grace")}</Text> : null}
         {node.idleCount > 0 ? (
           <Pressable
@@ -1907,7 +1920,7 @@ export function AgentDashboardView(props: {
   }), []);
   const dropTip = useCallback(() => setTip((current) => (current && !current.shown ? null : current)), []);
   return (
-    <TooltipContext.Provider value={state.density === "detailed" ? null : tooltipApi}>
+    <TooltipContext.Provider value={tooltipApi}>
       <View ref={rootRef} collapsable={false} style={props.embedded ? { overflow: "visible" } : { flex: 1, overflow: "visible" }}>
       <AnimationAnchor value={flow} />
       <AnimationAnchor value={glow} />
@@ -1932,7 +1945,7 @@ export function AgentDashboardView(props: {
           </ScrollView>
         )}
       </ScrollView>
-      {Platform.OS === "web" && tip && state.density !== "detailed" ? (
+      {Platform.OS === "web" && tip ? (
         <DashboardTooltip
           tip={tip}
           colors={colors}
@@ -1948,7 +1961,7 @@ export function AgentDashboardView(props: {
 export function AgentDashboard(props: PluginWorkspacePanelProps) {
   const { t } = useTranslation(messages);
   const [state, setState] = useTabState(props.tab, stateSchema, DEFAULT_STATE);
-  const data = useDashboardData(state.showClosed);
+  const data = useDashboardData(state.showClosed, props.host.id);
   const colors = props.theme.colors;
   const pad = props.layout.compact ? 16 : 24;
   const workspaceIds = useMemo(() => {
