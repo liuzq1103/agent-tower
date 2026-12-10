@@ -1,6 +1,6 @@
-# Paseo Agent Team
+# Agent Tower
 
-A [Paseo](https://paseo.sh) plugin for project-scoped agent teams. Each role in a project has its own provider and model, and an orchestrator agent hands work to them. All roles run in the orchestrator's workspace, so a team uses one workspace.
+A [Paseo](https://paseo.sh) plugin for project-scoped agent teams and an operational view of their agents, models, routes, usage and quota. Agent Tower is a local fork of `gyuha/paseo-agent-team` (MIT). It works with Paseo's native data by default and adds no external service.
 
 For example, in a game project, design work can go to Codex, sound to Antigravity and gameplay code to Claude. You describe the goal once, review the proposed team, and from then on you talk to one orchestrator.
 
@@ -28,14 +28,12 @@ A project can run several teams, one per workspace. A team belongs to the worksp
 
 ## Install
 
-From a local checkout:
+From this local checkout:
 
 ```bash
-git clone https://github.com/gyuha/paseo-agent-team.git
-cd paseo-agent-team
 npm install
 paseo plugin install "$(pwd)"
-paseo plugin ls   # paseo-agent-team should be "running"
+paseo plugin ls   # agent-tower should be "running"
 ```
 
 Or paste the absolute path of the checkout into **Settings → Plugins → Plugin source** in Paseo. Reload the Paseo window afterwards so the app picks up the plugin's UI.
@@ -48,7 +46,7 @@ Open a workspace in the project you want a team for, then:
 
 1. Open the Command Center and run **Agent teams**, or open the **Agent team** workspace panel. A team created from a workspace runs its orchestrator in that workspace.
 
-   Without an open workspace, for example on the New workspace screen, use **Agent teams** in the sidebar instead. It lists every project with its teams (orchestrator workspace, goal, role count) and any team-file errors. **Open team** opens that team's Agent team panel in its orchestrator workspace; when that workspace no longer exists, the row shows **Reconnect** in its place. **New team** on a project continues with step 2. The planner starts in an existing workspace of that project, or in a new `Team planner` workspace if it has none. After **Apply** you are taken to the orchestrator's workspace. The **All agents** tab next to **Teams** shows the dashboard controls once at the top, then filter chips **All N**, **Working N**, **Awaiting N** and **Idle N**. A chip shows only the agent trees (an orchestrator or solo agent with everything under it) that contain at least one agent in that state, whole, and hides project sections with no matching tree. The numbers count trees, so a tree with agents in several states counts under each of them. Awaiting covers agents waiting on a permission prompt or stopped on an error. Each project's agents are a dashboard tree under its title bar. Pressing a card opens that agent. These settings are not saved when you leave the screen. The sidebar's **Agent teams** row shows a badge with the number of unarchived agents that have a pending permission request or question, sub-agents included; agents stopped on an error are not counted, and the badge updates from agent events at most once a second. Pressing the row while the badge shows opens the screen on the **All agents** tab with the **Awaiting** filter selected, even when it is already open; without a badge it opens as before.
+   Without an open workspace, for example on the New workspace screen, use **Agent teams** in the sidebar instead. It lists every project with its teams (orchestrator workspace, goal, role count) and any team-file errors. **Open team** opens that team's Agent team panel in its orchestrator workspace; when that workspace no longer exists, the row shows **Reconnect** in its place. **New team** on a project continues with step 2. The planner starts in an existing workspace of that project, or in a new `Team planner` workspace if it has none. After **Apply** you are taken to the orchestrator's workspace. The **All agents** tab next to **Teams** shows the Agent Tower dashboard described below. Each project's agents are a dashboard tree under its title bar, and pressing a card opens that agent. The sidebar's **Agent teams** row shows a badge with the number of unarchived agents that have a pending permission request or question, sub-agents included; agents stopped on an error are not counted, and the badge updates from agent events at most once a second. Pressing the row while the badge shows opens the screen with the **Awaiting** filter selected, even when it is already open.
 2. Describe the goal, for example `2D platformer game`, and press **Propose a team**. A planner agent looks at the repository and proposes roles using only the providers and models that are ready on this host. It takes a minute or two. You can leave the screen meanwhile: when you come back, the newest proposal for this workspace (or project) is picked up again, still running or ready to review. Proposing again or pressing **Cancel** in the review archives the earlier planner, so a cancelled proposal does not return.
 3. Review the proposal. Every role runs in the orchestrator's workspace. You can rename roles, pick the provider and the model from searchable lists (press a field, type to filter, pick an item), set the folders each role owns, edit instructions, and add or remove roles. A role's folders field is hidden behind **Set folders** until you set folders, and is shown when the role already has folders. To have AI change the team, type a request under the role list, for example "add a docs role and move ui to another model", and press **Edit team with AI**. The request is treated as an edit of the existing team: a request that names a role, or whose work fits one, changes that role (its instructions, folders, provider or model, or name) instead of adding a role. A new role is added only when you ask for one or when no role fits, and a role is removed only when you ask or when it is merged into another. A planner agent titled `Team editor` reads the repository and proposes a revised team from the current draft. When it finishes, the revised team is applied to the draft straight away, and a notice lists the roles added, removed and changed (with the fields that changed), whether the orchestrator's provider or model changed, whether the goal changed, and any problems. **Undo** and **Redo** next to the button step back and forward through AI edits, one step per edit, and cancelling the review clears that history. The orchestrator's workspace never changes, and nothing is written to the team file until the editor's main **Apply** button. The `Team editor` agent is archived as soon as its revised team is read, so its tab closes. If it failed or stopped on a permission prompt, it stays open for you to look at and is archived with the other planners on **Apply**. A blank role added in the editor is named `role`, or `role#XXXX` (4 random uppercase hex characters) when that name is taken. Problems such as an unknown model are shown in red, and **Apply** stays disabled until they are fixed. Each role and the orchestrator has an **Effort** picker next to its model, with **Default** (the model's default) and the model's own options. It is cleared when a new model lacks the chosen effort, and Apply rejects an effort the model does not offer. The AI proposal and AI edits choose `low` for routine roles such as verification, QA, test running, docs and release, and a higher effort for design and core work; you can change it.
 
@@ -56,6 +54,16 @@ Open a workspace in the project you want a team for, then:
 4. Press **Apply**.
 
 To skip the planner, press **Start with an empty team** and fill in the roles yourself.
+
+## Agent Tower dashboard
+
+The **Agent Tower** workspace panel and the **All agents** tab open on **Active**. Active keeps working agents, agents awaiting a decision and agents that became idle within the configured grace period. Idle siblings fold behind a `+N idle` control, while every ancestor of an active agent stays visible. **All**, **Working**, **Awaiting** and **Idle** show the matching trees.
+
+Each card shows the configured model and a route badge. Expand the badge for last-turn token, context and cost data from Paseo. With Magpie enabled, a card can also show cumulative counters from the one Magpie usage session whose full ID matches the agent or its provider session exactly. An unmatched card says **Unmatched**; it never reports zero usage.
+
+**Quota & usage** shows native provider windows and balances. When Magpie is enabled it also shows anonymous quota accounts and linked sessions. Selecting a quota source highlights matching cards, and a card can open the panel with its own source selected. **Archives** lists structural records for archived agents in the current project. **End & archive** archives an inactive session after confirmation.
+
+**Settings → Agent Tower** sets the idle grace period from 5 to 10 minutes. Magpie is off by default. Enabling it allows read-only GET requests to `127.0.0.1` on the configured port for `/api/hello`, `/v1/models`, `/v1/magpie/quotas?kept=1` and `/v1/magpie/usage`. The server uses account identifiers only to generate temporary pseudonyms. Magpie configuration and credentials are outside the plugin's data flow.
 
 Applying does four things in order. It writes the team's file (and, when needed, the allow rules described under Limitations), makes sure the orchestrator's workspace exists, starts the orchestrator, and cleans up the planners. A new team is written to `.agents/teams/<orchestrator workspace>.json`; a team that already has a file, including `.agents/team.json`, keeps it. An existing workspace with the same title is reused, and a missing one is created in the project. Applying again tells the team's running orchestrator to re-read the team instead of starting a second one; none is archived. Apply refuses a team that uses a workspace another team of the project already uses.
 
@@ -211,6 +219,9 @@ The plugin's UI follows Paseo's app language. English is the default, and Englis
 - On Paseo hosts without client navigation, the agent dashboard cards are not pressable.
 - Sub-agents started before the dashboard opened are found in the last 200 timeline items of each unarchived agent in the project. Opening the dashboard reads one such page per agent, so a project with many agents makes many requests.
 - The plugin cannot delete agents. Paseo's plugin API offers only archive (checked up to `@getpaseo/client` 0.15.2), so the dashboard's × can only hide an agent in that tab, and the agent stays in Paseo.
+- Prompt-based title hints are read from the beginning of a session when available, clipped, and kept only in the displayed card's query. They are not saved or included in archive records.
+- Magpie exposes separate session and model aggregates. Agent Tower can link a session by exact full ID, but it cannot infer the model that served a request, a fallback decision or a cache-sticky reason.
+- Magpie quota accounts use a pseudonym that is stable only while the plugin process runs. Archive rows use Paseo's archived agents, with numeric usage stored as a plugin item on the agent timeline before native archive.
 - A sub-agent found in that window takes its status from the timeline and can read finished while a background sub-agent is still running, until its next activity arrives.
 - In the narrow right sidebar, when the panel is too narrow for the whole tree, the orchestrator card shrinks to its provider icon and model name. If the tree still does not fit, it scrolls horizontally with the scrollbar at the bottom of the panel, so role cards may be off-screen until you scroll.
 
@@ -221,9 +232,11 @@ npm install            # .npmrc sets legacy-peer-deps, which works around an npm
 npm run typecheck
 npm test               # unit tests
 PASEO_E2E=1 npx vitest run tests/daemon.e2e.test.ts   # against the local daemon
-paseo plugin reload paseo-agent-team
-paseo plugin logs paseo-agent-team
+paseo plugin reload agent-tower
+paseo plugin logs agent-tower
 ```
+
+For the installed Agent Tower smoke tests, set `TOWER_E2E_URL` to the local daemon WebSocket URL and run `npx vitest run tests/tower-live.e2e.test.ts`. Use `TOWER_E2E_MAGPIE_PORT` if the local gateway uses a different port. The test restores Agent Tower's settings. To test archive, set `TOWER_E2E_AGENT_ID` and `TOWER_E2E_WORKSPACE_ID` to an inactive disposable session and its workspace. Set `TOWER_E2E_EXPECT_USAGE=1` when that session has completed a turn.
 
 The end-to-end test starts real agents (a planner and an orchestrator) in a temporary project under the system temp folder, so it costs tokens. It connects to `ws://127.0.0.1:6767/ws` unless `PASEO_URL` is set.
 

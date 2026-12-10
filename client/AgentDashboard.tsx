@@ -15,7 +15,7 @@ import {
 } from "react-native";
 import { z } from "zod";
 import { withAlpha } from "../shared/color";
-import { buildAgentForest, canArchive, canDismiss, dismissibleIds, type AgentForest, titleParts, type AgentNode } from "../shared/agent-tree";
+import { buildAgentForest, canDismiss, dismissibleIds, type AgentForest, titleParts, type AgentNode } from "../shared/agent-tree";
 import { clip, displayTitle, isLive, isPlaceholderTitle, TOWER_FILTERS, towerActivity, towerCounts, towerForest, trackActive, type ActivityHistory, type TowerFilter, type TowerNode } from "../shared/tower";
 import {
   DASHBOARD_DENSITIES,
@@ -35,6 +35,8 @@ import {
 import { messages } from "./i18n";
 import { routeLabels, TowerAgentDetails, useTowerUsage } from "./TowerAgentDetails";
 import { QuotaToggle, TowerQuotaPanel, useQuotaPanel, type QuotaPanelState } from "./TowerQuotaPanel";
+import { ArchiveAction, ArchivesToggle, TowerArchives } from "./TowerArchive";
+import { canEndAndArchive, towerArchiveRpc } from "../shared/tower-archive";
 
 const RED = "#ff5a5f";
 const GLOW = "#ff9a9d";
@@ -67,7 +69,6 @@ type TreeProps = {
   hideLabel: string;
   openParentLabel: string;
   dismiss?: (id: string) => void;
-  archive: { label: string; errorLabel: string; pending: boolean; errorId: string | null; run: (id: string) => void };
   subagentLabel: (count: number) => string;
   expandedSubagents: Record<string, boolean>;
   toggleSubagents: (id: string) => void;
@@ -731,23 +732,6 @@ function Card(
       <Text style={{ color: colors.foregroundMuted, fontSize: 12, lineHeight: 14 }}>×</Text>
     </Pressable>
   ) : null;
-  const archiving = props.archive;
-  const archiveButton = canArchive(node) ? (
-    <>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={archiving.label}
-        disabled={archiving.pending}
-        onPress={(event) => { event.stopPropagation(); archiving.run(node.agent.id); }}
-        style={{ position: "absolute", bottom: -8, right: 6, paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, backgroundColor: colors.surface1, opacity: archiving.pending ? 0.5 : 1 }}
-      >
-        <Text style={{ color: colors.foregroundMuted, fontSize: 11, lineHeight: 13, textDecorationLine: "underline" }}>{archiving.label}</Text>
-      </Pressable>
-      {archiving.errorId === node.agent.id ? (
-        <Text numberOfLines={1} style={{ position: "absolute", top: "100%", right: 0, marginTop: 6, color: colors.statusDanger, fontSize: 11 }}>{archiving.errorLabel}</Text>
-      ) : null}
-    </>
-  ) : null;
   const bareCard =
     open && !node.waiting ? (
       <Pressable
@@ -763,13 +747,11 @@ function Card(
       >
         {content}
         {hideButton}
-        {archiveButton}
       </Pressable>
     ) : (
       <Pressable ref={cardRef} accessibilityLabel={display.text} focusable={false} onHoverIn={showTipSoon} onHoverOut={hideTip} onPressIn={hideTip} style={style}>
         {content}
         {hideButton}
-        {archiveButton}
       </Pressable>
     );
   const extra = props.decorate?.(node);
@@ -1385,9 +1367,14 @@ export function useDashboardData(showClosed: boolean, hostId: string, usageEnabl
   const usage = useTowerUsage(hostId, usageEnabled);
   const graceMinutes = usage.config.graceMinutes;
   const client = useQueryClient();
+  const archive = useRpc(towerArchiveRpc);
   const archived = useMutation({
-    mutationFn: (id: string) => paseo.agents.ref(id).archive(),
-    onSuccess: () => void client.invalidateQueries({ queryKey: ["dashboard", "agents"] }),
+    mutationFn: (agentId: string) => archive({ agentId }),
+    onSuccess: (result) => {
+      if (!result.ok) return;
+      void client.invalidateQueries({ queryKey: ["dashboard", "agents"] });
+      void client.invalidateQueries({ queryKey: ["agent-tower", "archives", hostId] });
+    },
   });
   const [live, setLive] = useState<Record<string, ProviderSubagent>>({});
   const flow = useRef(new Animated.Value(0)).current;
@@ -1674,7 +1661,7 @@ export function AgentDashboardView(props: {
   open?: (id: string) => void;
   embedded?: boolean;
   quotaPanel?: QuotaPanelState;
-  quotaContent?: ReactNode;
+  panelContent?: ReactNode;
   onRequestQuota?: () => void;
   /** Called with the dismissible session ids whenever they change. */
   reportClosed?: (ids: string[]) => void;
@@ -1775,6 +1762,13 @@ export function AgentDashboardView(props: {
   );
   const collapseRoot =
     panelWidth > 0 && widestTree > panelWidth - (pad + TREE_PAD_X) * 2;
+  const archiveAction = (node: TowerNode) => {
+    if (node.waiting || node.delegating || !canEndAndArchive(node.agent)) return null;
+    const problem = archived.variables === node.agent.id && (archived.isError || archived.data?.ok === false);
+    const failure = archived.data?.ok === false && archived.data.reason === "busy" ? "busy" : "unavailable";
+    return <ArchiveAction colors={colors} pending={archived.isPending} failure={problem ? failure : undefined}
+      onConfirm={() => archived.mutate(node.agent.id)} />;
+  };
   const treeProps = {
     hostId: data.hostId,
     colors,
@@ -1799,13 +1793,6 @@ export function AgentDashboardView(props: {
     waitingLabel: t("waiting"),
     hideLabel: t("hideAgent"),
     openParentLabel: t("openParentAgent"),
-    archive: {
-      label: t("archiveAgent"),
-      errorLabel: t("archiveFailed"),
-      pending: archived.isPending,
-      errorId: archived.isError ? archived.variables ?? null : null,
-      run: (id: string) => archived.mutate(id),
-    },
     dismiss: state.showClosed ? (id: string) => setState({ ...state, dismissed: state.dismissed.includes(id) ? state.dismissed : [...state.dismissed, id] }) : undefined,
     subagentLabel: (count: number) => t("subagentCount", { count }),
     expandedSubagents,
@@ -1823,6 +1810,7 @@ export function AgentDashboardView(props: {
             props.onRequestQuota?.();
             scroll.current?.scrollTo({ y: 0, animated: true });
           } : undefined} />
+        {archiveAction(node)}
         {node.tower === "grace" ? <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{t("tower.grace")}</Text> : null}
         {node.idleCount > 0 ? (
           <Pressable
@@ -1846,9 +1834,9 @@ export function AgentDashboardView(props: {
   };
   const content = (
     <>
-          {props.quotaContent ? (
-            <View style={{ width: panelWidth ? Math.max(0, panelWidth - pad * 2) : undefined, maxWidth: 760 }}>
-              {props.quotaContent}
+          {props.panelContent ? (
+            <View style={{ width: panelWidth ? Math.max(0, panelWidth - pad * 2) : undefined, maxWidth: 760, gap: 12 }}>
+              {props.panelContent}
             </View>
           ) : null}
           {agents.isLoading || workspaces.isLoading ? (
@@ -1981,6 +1969,7 @@ export function AgentDashboard(props: PluginWorkspacePanelProps) {
   const [state, setState] = useTabState(props.tab, stateSchema, DEFAULT_STATE);
   const data = useDashboardData(state.showClosed, props.host.id);
   const quotaPanel = useQuotaPanel(data.usage);
+  const [showArchives, setShowArchives] = useState(false);
   const colors = props.theme.colors;
   const pad = props.layout.compact ? 16 : 24;
   const workspaceIds = useMemo(() => {
@@ -2034,6 +2023,7 @@ export function AgentDashboard(props: PluginWorkspacePanelProps) {
         >
           <DensityToggle colors={colors} state={state} setState={setState} />
           <QuotaToggle colors={colors} panel={quotaPanel} />
+          <ArchivesToggle colors={colors} open={showArchives} toggle={() => setShowArchives((value) => !value)} />
         </View>
       </View>
       <View style={{ paddingHorizontal: pad, paddingTop: 8 }}>
@@ -2050,9 +2040,12 @@ export function AgentDashboard(props: PluginWorkspacePanelProps) {
         compact={props.layout.compact}
         open={openAgent}
         quotaPanel={quotaPanel}
-        quotaContent={quotaPanel.open ? (
-          <TowerQuotaPanel panel={quotaPanel} usage={data.usage} colors={colors} agents={scopedAgents} onOpenAgent={openAgent}
-            onReveal={() => setState({ ...state, filter: "all" })} />
+        panelContent={quotaPanel.open || showArchives ? (
+          <>
+            {quotaPanel.open ? <TowerQuotaPanel panel={quotaPanel} usage={data.usage} colors={colors} agents={scopedAgents} onOpenAgent={openAgent}
+              onReveal={() => setState({ ...state, filter: "all" })} /> : null}
+            {showArchives ? <TowerArchives workspaceIds={workspaceIds} hostId={props.host.id} colors={colors} /> : null}
+          </>
         ) : undefined}
         reportClosed={setClosedIds}
         reportForest={setForest}

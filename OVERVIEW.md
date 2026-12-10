@@ -1,6 +1,6 @@
 ## Concept
 
-Agent team gives a Paseo project a team of agents. One orchestrator agent controls the team, and each role on the team is a separate agent that can use its own provider and model. A team might have a Claude role for gameplay code, a Codex role for design, an Antigravity (Gemini) role for sound and a Cursor role for tests.
+Agent Tower gives a Paseo project a team of agents and an operational dashboard for them. One orchestrator agent controls the team, and each role can use its own provider and model. The dashboard adds active filtering, route evidence, usage details, quota and structural archive records. It uses Paseo data by default and has no external service.
 
 You describe a request once. The orchestrator splits it by role and delegates each part to the role that owns it, then reports back to you.
 
@@ -21,7 +21,7 @@ request → orchestrator → roles (each with its own provider/model) → result
 ## Creating a team
 
 - Open the **Agent team** workspace panel, or run **Agent teams** from the Command Center.
-- The sidebar's **Agent teams** screen lists every project with its teams. From there you can open a team's panel in its orchestrator's workspace, start a new team for a project, and reconnect a team whose orchestrator workspace was renamed (see Changing a team). The **All agents** tab next to **Teams** shows the dashboard controls once at the top, then filter chips **All N**, **Working N**, **Awaiting N** and **Idle N**. A chip shows only the agent trees (an orchestrator or solo agent with everything under it) that contain at least one agent in that state, whole, and hides project sections with no matching tree. The numbers count trees, so a tree with agents in several states counts under each of them. Awaiting covers agents waiting on a permission prompt or stopped on an error. Each project's agents are a dashboard tree under its title bar. Pressing a card opens that agent. These settings are not saved when you leave the screen. The sidebar's **Agent teams** row shows a badge with the number of unarchived agents that have a pending permission request or question, sub-agents included; agents stopped on an error are not counted, and the badge updates from agent events at most once a second. Pressing the row while the badge shows opens the screen on the **All agents** tab with the **Awaiting** filter selected, even when it is already open; without a badge it opens as before.
+- The sidebar's **Agent teams** screen lists every project with its teams. From there you can open a team's panel in its orchestrator's workspace, start a new team for a project, and reconnect a team whose orchestrator workspace was renamed (see Changing a team). The **All agents** tab next to **Teams** shows the Agent Tower dashboard described below. Each project's agents are a dashboard tree under its title bar, and pressing a card opens that agent. The sidebar's **Agent teams** row shows a badge with the number of unarchived agents that have a pending permission request or question, sub-agents included; agents stopped on an error are not counted, and the badge updates from agent events at most once a second. Pressing the row while the badge shows opens the screen with the **Awaiting** filter selected, even when it is already open.
 - Describe your goal to have a planner propose roles, or start with an empty team.
 - Review the proposal, then press **Apply**.
 
@@ -141,6 +141,14 @@ Planner, orchestrator and role agents start in the provider's reviewed auto mode
 - These agents consume provider usage.
 - The plugin has no separate external service and no software download.
 
+## Agent Tower dashboard
+
+- The workspace panel and **All agents** tab default to **Active**. Working agents, agents awaiting a decision and recently idle agents stay visible. Idle siblings fold behind `+N idle`, and ancestors of an active agent remain in the tree.
+- Cards show the configured model, a route badge and last-turn usage from Paseo. Optional Magpie counters appear only for a unique full-ID session match. Unmatched cards are marked as unknown rather than zero.
+- **Quota & usage** shows native provider windows and balances, plus anonymous Magpie quota accounts and linked sessions when the integration is enabled. Card and panel selections highlight and open the matching sessions.
+- **End & archive** archives an inactive session after confirmation. **Archives** shows the archived time, agent kind, provider, model and last-turn token counts. The plugin keeps only the two token counts in a timeline item so they remain available after the live session closes.
+- **Settings → Agent Tower** configures a 5-to-10-minute idle grace period and the optional Magpie integration. Magpie is off by default. When enabled, the plugin reads only four fixed GET endpoints on `127.0.0.1` and the configured port. It does not read Magpie configuration or credentials and does not change Magpie.
+
 ## Language
 
 English, Korean, Japanese and Simplified Chinese UI text are included. Daemon-side error messages are in English.
@@ -161,3 +169,5 @@ English, Korean, Japanese and Simplified Chinese UI text are included. Daemon-si
 - **Sub-agent discovery.** Sub-agents started before the dashboard opened are found in the last 200 timeline items of each unarchived agent in the project. Opening the dashboard reads one such page per agent, so a project with many agents makes many requests.
 - **Sub-agent status.** A sub-agent found in that window takes its status from the timeline. It can read as finished while a background sub-agent is still running, until its next activity arrives.
 - **Narrow sidebar.** In the narrow right sidebar, when the panel is too narrow for the whole tree, the orchestrator card shrinks to its provider icon and model name. If the tree still does not fit, it scrolls horizontally with the scrollbar at the bottom of the panel, so role cards may be off-screen until you scroll.
+- **Route evidence.** Magpie exposes separate session and model aggregates. Agent Tower links a session only by exact full ID. It does not infer the model that served a request, fallback decisions or cache-sticky reasons.
+- **Volatile data.** Prompt title hints and Magpie account pseudonyms are kept in memory only. The plugin stores no quota or archive database.

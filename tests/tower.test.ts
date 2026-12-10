@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { agentNode, type AgentNode, type DashboardAgent } from "../shared/agent-tree";
-import { clampGraceMinutes, commonTheme, displayTitle, isPlaceholderTitle, archiveLabel, pruneTree, towerActivity, towerForest, trackActive, type TowerActivity } from "../shared/tower";
+import { clampGraceMinutes, commonTheme, displayTitle, isPlaceholderTitle, pruneTree, towerActivity, towerForest, trackActive, type TowerActivity } from "../shared/tower";
 
 const NOW = Date.parse("2026-01-01T12:00:00Z");
 const MIN = 60_000;
@@ -88,9 +88,7 @@ describe("titles", () => {
     expect(displayTitle(node("x", "idle", [], { title: "" }))).toEqual({ text: "m1", source: "placeholder" });
     expect(displayTitle(node("y", "idle", [], { title: "Real title" })).source).toBe("native");
   });
-  it("archive labels never carry free text", () => {
-    expect(archiveLabel({ role: null, kind: "agent", model: null })).toBe("untitled");
-    expect(archiveLabel({ role: "reviewer", kind: "role", model: "m" })).toBe("reviewer");
+  it("omits a theme when there is only one child", () => {
     expect(commonTheme(["only one"])).toBe("");
   });
 });

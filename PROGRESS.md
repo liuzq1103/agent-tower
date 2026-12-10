@@ -9,16 +9,16 @@ Fork of `gyuha/paseo-agent-team` (MIT) developed locally as an independent Paseo
 - [x] M2 Server aggregation engine (DataSourceAdapter, Layer 2, Layer 3 + linking)
 - [x] M3 Area A UI (model/route badges, hover reasons, detail layer)
 - [x] M4 Area B quota panel + linking
-- [ ] M5 Archive + end-to-end + history review
+- [x] M5 Archive + end-to-end + history review
 
-**Current checkpoint:** M4 quota panel and host settings are implemented and the plugin reloads. Start M5 with archive and live dual-mode verification.
+**Current checkpoint:** M0–M5 implemented. TypeScript, default tests, installed plugin reload, live dual-mode RPC checks and archive persistence checks passed. Desktop visual inspection is pending because the Windows computer-use pipe was unavailable.
 
-**First step on resume:** `cd <repo-root>`; `npm install` (if `node_modules` missing); run `npm run typecheck && npx vitest run`; then continue the first unchecked milestone above. Read "Design decisions" first.
+**First step on resume:** Verify the latest commit and run `npm run typecheck` and `npm test`. The live smoke test is `tests/tower-live.e2e.test.ts` and its environment variables are documented in README. Inspect the desktop layout when a Paseo GUI connection becomes available.
 
 ## Verified facts
 
 - Repo root: `<repo-root>` = the workspace folder itself (it was empty, so cloned in place). Plugin entry: `index.server.ts`, `index.client.tsx`; code in `client/`, `server/`, `shared/`, tests in `tests/` (vitest).
-- Platform: Windows, PowerShell 5.1, Node v24, git 2.46, Paseo CLI 0.20.2. No build step: Paseo bundles TS on install; checks are `npm run typecheck` + `npx vitest run`.
+- Platform: Windows, PowerShell 5.1, Node v24, git 2.46, Paseo CLI 0.20.3 at final verification. Paseo bundles TypeScript on plugin reload.
 - License: MIT (fork allowed; keep LICENSE).
 - Install: `paseo plugin install <repo-root>` → `agent-tower running`, coexisting with `paseo-agent-team running`.
 - Hot reload: `paseo plugin reload agent-tower` exists and works (verified).
@@ -40,7 +40,7 @@ Fork of `gyuha/paseo-agent-team` (MIT) developed locally as an independent Paseo
 |---|---|---|
 | A1 | Magpie exposes per-request routing decisions (fallback vs cache-sticky, reason) | Not found among probed endpoints; treat as unavailable unless discovered |
 | A2 | Magpie routing groups appear in `/v1/models` | Not observed (no groups configured locally) |
-| A3 | Magpie usage `sessions[].id` matches Paseo agent/provider session ids | Unverified |
+| A3 | Magpie usage `sessions[].id` matches Paseo agent/provider session ids | Verified for exact, unique matches on the local host |
 | A4 | `paseo plugin reload` | Verified ✔ |
 
 ## Modified files
@@ -63,3 +63,5 @@ Fork of `gyuha/paseo-agent-team` (MIT) developed locally as an independent Paseo
 - M2: Native provider quota is always available as a source. Optional Magpie uses only the configured IPv4 loopback port and four verified GET endpoints. The adapter uses short timeouts, a bounded response body and a 30-second single-flight cache. Session counters link only through a unique full ID match, and no account or provider session identifiers leave the server. Claude MiniMax completed a read-only design review.
 - M3: Both dashboard entry points display route evidence beside configured models. Hover and expandable details distinguish last-turn Paseo data from cumulative Magpie session data. Routing groups appear only when explicitly typed by the catalog. No actual model, fallback or cache-sticky reason is inferred from separate aggregates.
 - M4: Host settings expose a five-to-ten-minute grace period, opt-in Magpie integration and a loopback port. The quota panel displays native windows and balances, anonymous Magpie quota accounts and linked Magpie sessions. Card-to-panel links select the correct source, and panel selections highlight matching cards and can open their native sessions.
+- M5: End & archive requires confirmation and an inactive session. Paseo unloads the live agent on archive and clears its last-turn usage fields. Agent Tower writes the two numeric counts to a versioned Paseo timeline item before archiving, then joins them with native archive metadata in the history view. Historic sessions without a saved count remain readable.
+- M5 verification: 514 default tests passed. The two live smoke tests checked zero gateway connections with the integration off, native usage with an unreachable integration, live sanitized quota and full-ID matches with the integration on, restoration of host settings and archive idempotence with non-null token counts. The local Magpie service and its settings were left alone. The desktop UI could not be inspected because the Windows computer-use pipe was unavailable.

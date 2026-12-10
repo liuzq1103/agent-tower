@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-A Paseo plugin (`paseo-plugin.json`, id `paseo-agent-team`) that turns a Paseo project into an agent team: each role gets its own provider/model, every role runs in the orchestrator's workspace (one workspace per team), and the orchestrator agent delegates to them. Team definitions live in the project repo, one per workspace, as `.agents/teams/<orchestrator workspace>.json` (the older single `.agents/team.json` is still read), not in plugin settings (see `.forge/adr/`). Domain terms (Project, Workspace, Role, Orchestrator, Team definition) are defined in `.forge/CONTEXT.md`; use them as written.
+A Paseo plugin (`paseo-plugin.json`, id `agent-tower`) that turns a Paseo project into an agent team and adds an operational dashboard. Team definitions live in the project repo, one per workspace, as `.agents/teams/<orchestrator workspace>.json` (the older single `.agents/team.json` is still read). Domain terms (Project, Workspace, Role, Orchestrator, Team definition) are defined in `.forge/CONTEXT.md`; use them as written.
 
 ## Commands
 
@@ -15,8 +15,8 @@ npx vitest run -t "returns auto only"            # one test by name
 PASEO_E2E=1 npx vitest run tests/daemon.e2e.test.ts   # live daemon; starts real agents and costs tokens (PASEO_URL overrides ws://127.0.0.1:6767/ws)
 
 paseo plugin install "$(pwd)"      # local install; then `paseo plugin ls` must show "running"
-paseo plugin reload paseo-agent-team
-paseo plugin logs paseo-agent-team
+paseo plugin reload agent-tower
+paseo plugin logs agent-tower
 ```
 
 There is no build or lint step; Paseo bundles the TypeScript sources itself on install. Do not restart the daemon to pick up changes; use `paseo plugin reload`.
@@ -61,3 +61,4 @@ Key details that span files:
 - The registry listing is `gyuha/agent-team` in `getpaseo/plugins` (`plugins/gyuha/agent-team.json`). It pins one reviewed Git commit, so pushing to `main` does not update `paseo plugin add gyuha/agent-team`. Update it with a PR that changes the record's commit. Do not use `gh issue create --label submission`: the label is dropped for this account, and the intake bot skips unlabeled issues. A pin change requested only in a review-PR comment was not applied (#1526).
 - The pinned commit must contain `OVERVIEW.md`. Keep it factual, with no install instructions, and update it, and README "Limitations", when behaviour changes.
 - To test the latest `main` before review, install directly with `paseo plugin add git:gyuha/paseo-agent-team`. A local-directory install and a Git or registry install share the id `paseo-agent-team`, so `paseo plugin remove paseo-agent-team` first.
+- This fork installs as `agent-tower` and coexists with upstream `paseo-agent-team`. Do not change the shared `workspace-agents` label.

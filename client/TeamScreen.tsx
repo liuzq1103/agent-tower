@@ -13,6 +13,7 @@ import { teamDeleteRpc, teamProjectsRpc, teamReconnectRpc, teamRestoreRpc } from
 import { ActivityFilters, AgentDashboardView, ClosedControls, DEFAULT_STATE, DensityToggle, useAgentsRefresh, useDashboardAgents, useDashboardData, type DashboardState } from "./AgentDashboard";
 import { Button, PROJECT_TEAMS_KEY, styles, TeamEditor } from "./TeamPanel";
 import { QuotaToggle, TowerQuotaPanel, useQuotaPanel } from "./TowerQuotaPanel";
+import { ArchivesToggle, TowerArchives } from "./TowerArchive";
 
 export const SCREEN_ID = "tower-team";
 
@@ -129,6 +130,7 @@ export function TeamScreen({ theme, host, layout, navigation, params, openTeamPa
   const [dashState, setDashState] = useState<DashboardState>({ ...DEFAULT_STATE, filter: paramFilter ?? DEFAULT_STATE.filter });
   const dashboard = useDashboardData(dashState.showClosed, host.id, tab === "agents" && projectId === null);
   const quotaPanel = useQuotaPanel(dashboard.usage);
+  const [showArchives, setShowArchives] = useState(false);
   const [closedByProject, setClosedByProject] = useState<Record<string, string[]>>({});
   const allAgents = useMemo(() => (dashboard.agents.data?.entries ?? []).map((entry) => entry.agent), [dashboard.agents.data]);
   const agentCounts = activityCounts(allAgents);
@@ -148,6 +150,7 @@ export function TeamScreen({ theme, host, layout, navigation, params, openTeamPa
     const workspaces = new Set(agentSections.flatMap(({ ids }) => ids));
     return allAgents.filter((agent) => workspaces.has(agent.workspaceId ?? ""));
   }, [agentSections, allAgents]);
+  const archiveWorkspaceIds = useMemo(() => [...new Set((projects.data ?? []).flatMap(({ workspaces }) => workspaces.map(({ id }) => id)))], [projects.data]);
   const counts = towerCounts(agentSections.flatMap(({ project }) => forestByProject[project.id] ?? []), dashboard.activityOf);
   const filteredForests = useMemo(() => {
     const expanded = new Set(dashState.expandedIdle);
@@ -377,6 +380,7 @@ export function TeamScreen({ theme, host, layout, navigation, params, openTeamPa
             <View style={{ marginLeft: "auto", flexDirection: "row", alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end", gap: 12 }}>
               <DensityToggle colors={theme.colors} state={dashState} setState={setDashState} />
               <QuotaToggle colors={theme.colors} panel={quotaPanel} />
+              <ArchivesToggle colors={theme.colors} open={showArchives} toggle={() => setShowArchives((value) => !value)} />
               <View style={{ marginTop: -12 }}>
                 <ClosedControls colors={theme.colors} state={dashState} setState={setDashState} closedIds={closedIds} pad={0} />
               </View>
@@ -387,6 +391,7 @@ export function TeamScreen({ theme, host, layout, navigation, params, openTeamPa
               onOpenAgent={navigation ? (agentId) => navigation.openAgent({ agentId }) : undefined}
               onReveal={() => setDashState({ ...dashState, filter: "all" })} />
           ) : null}
+          {showArchives ? <TowerArchives hostId={host.id} workspaceIds={archiveWorkspaceIds} colors={theme.colors} /> : null}
           {agentSections.length > 0 && shownSections.length === 0 ? <Text style={s.muted}>{t("screen.noMatchingAgents")}</Text> : null}
           <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 12 }} onLayout={(event) => {
             const width = Math.round(event.nativeEvent.layout.width);

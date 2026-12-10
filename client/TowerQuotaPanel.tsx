@@ -58,31 +58,31 @@ function QuotaCard({ quota, colors, children }: { quota: TowerQuota; colors: Col
         <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{[quota.plan, quota.account].filter(Boolean).join(" · ")}</Text>
       ) : null}
       {quota.status !== "available" ? <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{t("tower.usageUnavailable")}</Text> : null}
-      {quota.windows.map((window, i) => {
-        const remaining = window.remainingPct;
-        const exhausted = !window.unlimited && remaining === 0;
+      {quota.windows.map((usageWindow, i) => {
+        const remaining = usageWindow.remainingPct;
+        const exhausted = !usageWindow.unlimited && remaining === 0;
         const level = exhausted ? colors.statusDanger : remaining !== null && remaining <= 20 ? colors.statusWarning : colors.accent;
-        const value = window.unlimited ? t("tower.unlimited")
-          : exhausted && window.resetsAt ? t("tower.quotaExhausted", { time: date(window.resetsAt) })
+        const value = usageWindow.unlimited ? t("tower.unlimited")
+          : exhausted && usageWindow.resetsAt ? t("tower.quotaExhausted", { time: date(usageWindow.resetsAt) })
             : remaining === null ? t("tower.metricUnknown") : t("tower.remaining", { pct: Math.round(remaining * 10) / 10 });
         return (
           <View key={i} style={{ gap: 3 }}>
             <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: 4 }}>
-              {window.label ? <Text style={{ color: colors.foreground, fontSize: 11 }}>{window.label}</Text> : null}
+              {usageWindow.label ? <Text style={{ color: colors.foreground, fontSize: 11 }}>{usageWindow.label}</Text> : null}
               <Text style={{ color: exhausted ? level : colors.foregroundMuted, fontSize: 11 }}>{value}</Text>
             </View>
-            {remaining !== null && !window.unlimited ? (
-              <View accessibilityRole="progressbar" accessibilityLabel={window.label}
+            {remaining !== null && !usageWindow.unlimited ? (
+              <View accessibilityRole="progressbar" accessibilityLabel={usageWindow.label}
                 accessibilityValue={{ min: 0, max: 100, now: Math.round(remaining), text: value }}
                 style={{ height: 5, borderRadius: 3, backgroundColor: colors.surface2, overflow: "hidden" }}>
                 <View style={{ width: `${remaining}%`, height: 5, backgroundColor: level }} />
               </View>
             ) : null}
-            {window.resetsAt && !exhausted ? (
-              <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{t("tower.resetsAt", { time: date(window.resetsAt) })}</Text>
+            {usageWindow.resetsAt && !exhausted ? (
+              <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{t("tower.resetsAt", { time: date(usageWindow.resetsAt) })}</Text>
             ) : null}
-            {window.runsOutAt && !exhausted ? (
-              <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{t("tower.runsOut", { time: date(window.runsOutAt) })}</Text>
+            {usageWindow.runsOutAt && !exhausted ? (
+              <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{t("tower.runsOut", { time: date(usageWindow.runsOutAt) })}</Text>
             ) : null}
           </View>
         );

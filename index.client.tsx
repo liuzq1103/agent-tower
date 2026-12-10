@@ -4,8 +4,11 @@ import { messages } from "./client/i18n";
 import { TeamPanel } from "./client/TeamPanel";
 import { SCREEN_ID, TeamScreen, TeamSidebarItem } from "./client/TeamScreen";
 import { TowerSettings } from "./client/TowerSettings";
+import { ArchiveTimelineItem } from "./client/TowerArchive";
+import { ARCHIVE_TIMELINE_KIND, archiveTimelineSchema } from "./shared/tower-archive";
 
 export default function contribute(client: PluginClientContext) {
+  client.addTimelineRenderer({ kind: ARCHIVE_TIMELINE_KIND, version: 1, schema: archiveTimelineSchema, Component: ArchiveTimelineItem });
   client.addSettingsScreen({ id: "tower-settings", title: messages.message("tower.settings"), icon: "Settings", Component: TowerSettings });
   client.addWorkspacePanel({ id: "tower-dashboard", title: messages.message("dashboardTitle"), icon: "Network", locations: ["workspace", "explorer"], Component: AgentDashboard });
   client.addWorkspacePanel({ id: "tower-team", title: messages.message("panelTitle"), icon: "Users", locations: ["workspace"], Component: TeamPanel });

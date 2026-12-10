@@ -2,6 +2,8 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { createUsageReader } from "./server/tower-usage";
 import { defaultTowerSettings, towerSettings } from "./shared/tower-settings";
 import { towerUsageRpc } from "./shared/tower-usage";
+import { archiveAgent, listArchives } from "./server/tower-archive";
+import { towerArchiveRpc, towerArchivesRpc } from "./shared/tower-archive";
 import { applyTeam, cancelProposal, deleteTeam, improveInstructions, instructionsProposal, pendingProposal, projectTeamsList, proposeTeamEdit, proposeTeam, readTeam, reconnectTeam, restartOrchestrator, restoreTeam, shareWorkspace, teamEditProposal, teamProposal, teamRoster, unshareWorkspace } from "./server/team";
 import { teamApplyRpc, teamDeleteRpc, teamInstructionsImproveRpc, teamInstructionsProposalRpc, teamPendingProposalRpc, teamProjectsRpc, teamProposalCancelRpc, teamProposalRpc, teamProposeRpc, teamReadRpc, teamReconnectRpc, teamRestartOrchestratorRpc, teamRestoreRpc, teamEditProposalRpc, teamEditProposeRpc, teamRosterRpc, teamShareRpc, teamUnshareRpc } from "./shared/rpc";
 
@@ -12,6 +14,8 @@ export default function contribute(server: PluginServerContext) {
     const state = await settings.read();
     return readUsage(paseo, state.status === "ready" ? state.values : defaultTowerSettings);
   });
+  server.handle(towerArchiveRpc, archiveAgent);
+  server.handle(towerArchivesRpc, listArchives);
   server.handle(teamProjectsRpc, projectTeamsList);
   server.handle(teamDeleteRpc, deleteTeam);
   server.handle(teamReconnectRpc, reconnectTeam);

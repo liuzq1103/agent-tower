@@ -207,6 +207,13 @@ export const en = {
     noLinkedSessions: "No matched sessions in this view",
     providerSessions: "Provider sessions in this view",
     balanceRemaining: "{{amount}} {{unit}} remaining",
+    archiveConfirm: "Confirm archive",
+    archiveBusy: "This session is still working or awaiting permission.",
+    moreArchives: "Load more archives",
+    archiveSnapshot: "Archive usage snapshot",
+    archiveAgentKind: "Agent",
+    archiveRoleKind: "Role",
+    archiveCancel: "Cancel",
   },
 } as const;
 
@@ -419,6 +426,13 @@ export const ko: Shape<typeof en> = {
     noLinkedSessions: "이 화면에 연결된 세션 없음",
     providerSessions: "이 화면의 제공자 세션",
     balanceRemaining: "{{amount}} {{unit}} 남음",
+    archiveConfirm: "보관 확인",
+    archiveBusy: "이 세션은 작업 중이거나 권한 승인을 기다리고 있습니다.",
+    moreArchives: "보관 기록 더 보기",
+    archiveSnapshot: "보관용 사용량 기록",
+    archiveAgentKind: "에이전트",
+    archiveRoleKind: "역할",
+    archiveCancel: "취소",
   },
 };
 
@@ -629,6 +643,13 @@ export const ja: Shape<typeof en> = {
     noLinkedSessions: "このビューに一致するセッションはありません",
     providerSessions: "このビューのプロバイダーセッション",
     balanceRemaining: "残り {{amount}} {{unit}}",
+    archiveConfirm: "アーカイブを確認",
+    archiveBusy: "このセッションは実行中か、権限を待っています。",
+    moreArchives: "アーカイブをさらに表示",
+    archiveSnapshot: "アーカイブ用使用量の記録",
+    archiveAgentKind: "エージェント",
+    archiveRoleKind: "役割",
+    archiveCancel: "キャンセル",
   },
 };
 
@@ -839,5 +860,12 @@ export const zh: Shape<typeof en> = {
     noLinkedSessions: "当前视图没有匹配会话",
     providerSessions: "当前视图的提供商会话",
     balanceRemaining: "剩余 {{amount}} {{unit}}",
+    archiveConfirm: "确认归档",
+    archiveBusy: "此会话仍在运行或等待授权。",
+    moreArchives: "加载更多归档",
+    archiveSnapshot: "归档用量快照",
+    archiveAgentKind: "智能体",
+    archiveRoleKind: "角色",
+    archiveCancel: "取消",
   },
 };

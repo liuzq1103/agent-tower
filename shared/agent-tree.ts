@@ -27,7 +27,6 @@ export interface DashboardAgent {
   updatedAt?: string | null;
   /** Token/context usage of the last turn, when the provider reports it. */
   lastUsage?: { inputTokens?: number; cachedInputTokens?: number; outputTokens?: number; totalCostUsd?: number; contextWindowMaxTokens?: number; contextWindowUsedTokens?: number } | null;
-  cwd?: string | null;
 }
 
 export type AgentKind = "orchestrator" | "planner" | "role" | "agent" | "subagent";

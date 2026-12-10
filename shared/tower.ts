@@ -154,8 +154,3 @@ export function displayTitle(node: AgentNode, promptHint?: string | null): { tex
 export function placeholderTitle(node: Pick<AgentNode, "role" | "kind" | "model">): string {
   return node.role || (node.kind !== "agent" ? node.kind : null) || node.model || "untitled";
 }
-
-/** Label safe to store in archives: never free text (no native titles, no prompts) — role, kind, model or "untitled". */
-export function archiveLabel(node: Pick<AgentNode, "role" | "kind" | "model">): string {
-  return placeholderTitle(node);
-}
