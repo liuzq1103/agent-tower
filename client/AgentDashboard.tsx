@@ -1325,52 +1325,6 @@ export function useDashboardData(hostId: string) {
   const graceMinutes = routing.config.graceMinutes;
   const client = useQueryClient();
   const [live, setLive] = useState<Record<string, ProviderSubagent>>({});
-  const flow = useRef(new Animated.Value(0)).current;
-  const glow = useRef(new Animated.Value(0)).current;
-  const packet = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    const animation = Animated.loop(
-      Animated.timing(packet, {
-        toValue: 1,
-        duration: 1600,
-        easing: Easing.linear,
-        useNativeDriver: Platform.OS !== "web",
-      }),
-    );
-    animation.start();
-    return () => animation.stop();
-  }, [packet]);
-  useEffect(() => {
-    const animation = Animated.loop(
-      Animated.sequence([
-        Animated.timing(glow, {
-          toValue: 1,
-          duration: 700,
-          easing: Easing.inOut(Easing.ease),
-          useNativeDriver: true,
-        }),
-        Animated.timing(glow, {
-          toValue: 0,
-          duration: 700,
-          easing: Easing.inOut(Easing.ease),
-          useNativeDriver: true,
-        }),
-      ]),
-    );
-    animation.start();
-    return () => animation.stop();
-  }, [glow]);
-  useEffect(() => {
-    const animation = Animated.loop(
-      Animated.timing(flow, {
-        toValue: 1,
-        duration: 900,
-        useNativeDriver: Platform.OS !== "web",
-      }),
-    );
-    animation.start();
-    return () => animation.stop();
-  }, [flow]);
   useEffect(() => {
     const timers = new Set<ReturnType<typeof setTimeout>>();
     const coalesce = (fn: () => void) => {
@@ -1506,7 +1460,7 @@ export function useDashboardData(hostId: string) {
       ),
     [providers.data],
   );
-  return { agents, dashboardAgents, workspaces, projects, flow, glow, packet, defaultEfforts, icons, activityOf, routing, hostId };
+  return { agents, dashboardAgents, workspaces, projects, defaultEfforts, icons, activityOf, routing, hostId };
 }
 
 type DashboardData = ReturnType<typeof useDashboardData>;
@@ -1519,7 +1473,53 @@ export function AgentDashboardView({ data, agents, workspaceIds, colors, compact
   compact: boolean;
   open?: (id: string) => void;
 }) {
-  const { flow, glow, packet, defaultEfforts, icons, activityOf, routing } = data;
+  const { defaultEfforts, icons, activityOf, routing } = data;
+  const flow = useRef(new Animated.Value(0)).current;
+  const glow = useRef(new Animated.Value(0)).current;
+  const packet = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const animation = Animated.loop(
+      Animated.timing(packet, {
+        toValue: 1,
+        duration: 1600,
+        easing: Easing.linear,
+        useNativeDriver: Platform.OS !== "web",
+      }),
+    );
+    animation.start();
+    return () => animation.stop();
+  }, [packet]);
+  useEffect(() => {
+    const animation = Animated.loop(
+      Animated.sequence([
+        Animated.timing(glow, {
+          toValue: 1,
+          duration: 700,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+        Animated.timing(glow, {
+          toValue: 0,
+          duration: 700,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+    animation.start();
+    return () => animation.stop();
+  }, [glow]);
+  useEffect(() => {
+    const animation = Animated.loop(
+      Animated.timing(flow, {
+        toValue: 1,
+        duration: 900,
+        useNativeDriver: Platform.OS !== "web",
+      }),
+    );
+    animation.start();
+    return () => animation.stop();
+  }, [flow]);
   const { t } = useTranslation(messages);
   // Closed sessions are excluded by the dashboard query. Preserve idle siblings for the fold control.
   const fullForest = useMemo(() => buildAgentForest(agents, workspaceIds, { showClosed: true, defaultEfforts }),

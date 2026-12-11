@@ -1,6 +1,6 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
-import { agentActivity, type DashboardAgent } from "./agent-tree";
+import { agentActivity, parentOf, type DashboardAgent } from "./agent-tree";
 
 const callSchema = z.object({
   id: z.string(),
@@ -45,4 +45,23 @@ export function callsForAgent(calls: readonly TowerCall[], agent: DashboardAgent
 
 export function projectColumns(projectCount: number, width: number): number {
   return Math.max(1, Math.min(projectCount, width >= 1510 ? 3 : width >= 990 ? 2 : 1));
+}
+
+export function orchestrationGroups<Row extends { agent: DashboardAgent }>(rows: readonly Row[], agents: readonly DashboardAgent[]) {
+  const index = new Map(agents.map((agent) => [agent.id, agent]));
+  const groups = new Map<string, { leader: DashboardAgent; rows: Row[] }>();
+  for (const row of rows) {
+    let leader = row.agent;
+    const seen = new Set([leader.id]);
+    while (true) {
+      const parent = index.get(parentOf(leader) ?? "");
+      if (!parent || seen.has(parent.id)) break;
+      leader = parent;
+      seen.add(parent.id);
+    }
+    const group = groups.get(leader.id) ?? { leader, rows: [] };
+    group.rows.push(row);
+    groups.set(leader.id, group);
+  }
+  return [...groups.values()];
 }

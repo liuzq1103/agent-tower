@@ -11,9 +11,9 @@ Fork of `gyuha/paseo-agent-team` (MIT) developed locally as an independent Paseo
 - [x] M4 Area B quota panel + linking
 - [x] M5 Archive + end-to-end + history review
 
-**Current checkpoint:** The single AgentTower screen shows subscription quota and the projects with active work. The M0–M5 notes below record the earlier multi-page implementation.
+**Current checkpoint:** The single AgentTower screen opens with animated orchestration above the subscription quotas. Paseo Settings holds host-specific language, animation, account visibility and data source preferences. The M0–M5 notes below record the earlier multi-page implementation.
 
-**First step on resume:** Run `npm run typecheck` and `npm test`. The live routing smoke test is `tests/tower-live.e2e.test.ts` and its environment variables are documented in README. Inspect the desktop layout when a Paseo GUI connection becomes available.
+**First step on resume:** Inspect AgentTower on a desktop with working GUI access. Check the initial diagram at one, two and three project columns, the completion animation, and the Settings link. The live routing and external quota smoke test is `tests/tower-live.e2e.test.ts`. README documents how to run it.
 
 ## Verified facts
 
@@ -70,3 +70,5 @@ Fork of `gyuha/paseo-agent-team` (MIT) developed locally as an independent Paseo
 - Dashboard refinement: Only projects with a working or awaiting agent or subagent are shown. The subscription strip reads Paseo usage sources and supplements them with optional loopback Magpie subscription and plan windows. Quota cards distinguish sources, hide full account identities and mark readings past their reset time. The presentation was informed by the quota handling in the local iPhone Token Widget project.
 - Live request refinement: The gateway root advertises `/v1/magpie/trace`, which confirmed full-ID matches and current request states. Projects use measured-width columns and per-agent call rows, with an optional orchestration tree. Confirmed duplicate subscription windows are merged without dropping unrelated accounts or specialized windows.
 - Live request verification: TypeScript, plugin reload, 529 tests and a read of the installed RPC passed. The local subscriptions merged the Codex and MiniMax duplicates, and the call feed returned in-flight and completed requests. Desktop visual inspection remained blocked by the unavailable Windows computer-use connection.
+- Orchestration and settings refinement: Active project diagrams open expanded. They use horizontal root and route lanes on wide cards, stacked lanes on narrow cards, and moving indicators inspired by the React Flow edge examples. Quota source selection supports automatic, Paseo, Magpie, separate Paseo and Magpie, and external. Short account names can be hidden. The external JSON adapter follows the feed conventions from the local iPhone Token Widget project and can read data from a compatible CC Switch bridge.
+- Verification: TypeScript, local plugin reload and 532 tests passed, including the installed bundle catalog, both routing modes, local ChatGPT account labels, and an external loopback JSON feed. The test restored AgentTower host settings. The desktop automation pipe was unavailable, so visual verification remains open.

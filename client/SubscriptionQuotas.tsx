@@ -1,24 +1,28 @@
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
-import { useRpc, useTranslation } from "@getpaseo/plugin/client";
+import { useRpc, useSettings } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
 import { ScrollView, Text, View } from "react-native";
+import { towerSettings, type TowerSettings } from "../shared/tower-settings";
 import { towerSubscriptionsRpc, type TowerQuota } from "../shared/tower-usage";
-import { messages } from "./i18n";
+import { useTowerTranslation } from "./i18n";
+import { QuotaSourceOptions } from "./TowerSettings";
 
 type Colors = PluginScreenProps["theme"]["colors"];
 
-function QuotaCard({ quota, source, colors, compact }: {
+function QuotaCard({ quota, source, showAccountNames, colors, compact }: {
   quota: TowerQuota;
   source: string;
+  showAccountNames: boolean;
   colors: Colors;
   compact: boolean;
 }) {
-  const { t } = useTranslation(messages);
+  const { t } = useTowerTranslation();
   const formatTime = (value: string) => new Date(value).toLocaleString(undefined, {
     month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
   });
   const now = Date.now();
-  const caption = [quota.plan, quota.account].filter(Boolean).join(" · ");
+  const account = showAccountNames ? quota.accountName ?? quota.account : quota.account;
+  const caption = [quota.plan, account].filter(Boolean).join(" · ");
   const muted = { color: colors.foregroundMuted, fontSize: 11 };
   return (
     <View style={{ width: compact ? 224 : 252, flexShrink: 0,
@@ -59,50 +63,70 @@ function QuotaCard({ quota, source, colors, compact }: {
           </View>
         );
       })}
+      {quota.balances.map((balance, index) => (
+        <View key={index} style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: 4 }}>
+          <Text style={{ color: colors.foreground, fontSize: 12 }}>{balance.label || t("tower.quotaBalance")}</Text>
+          <Text style={{ color: colors.accent, fontSize: 12, fontWeight: "700" }}>
+            {balance.remaining === null ? t("tower.metricUnknown") : [balance.remaining.toLocaleString(), balance.unit].filter(Boolean).join(" ")}
+          </Text>
+        </View>
+      ))}
       {quota.fetchedAt ? <Text style={muted}>{t("tower.asOf", { time: formatTime(quota.fetchedAt) })}</Text> : null}
     </View>
   );
 }
 
-export function SubscriptionQuotas({ hostId, magpieEnabled, magpiePort, colors, compact }: {
+export function SubscriptionQuotas({ hostId, config, settings, colors, compact }: {
   hostId: string;
-  magpieEnabled: boolean;
-  magpiePort: number;
+  config: TowerSettings;
+  settings: ReturnType<typeof useSettings<typeof towerSettings.schema>>;
   colors: Colors;
   compact: boolean;
 }) {
-  const { t } = useTranslation(messages);
+  const { t } = useTowerTranslation();
   const read = useRpc(towerSubscriptionsRpc);
   const query = useQuery({
-    queryKey: ["agent-tower", "subscriptions", hostId, magpieEnabled, magpiePort],
+    queryKey: ["agent-tower", "subscriptions", hostId, settings.status === "ready" ? settings.revision : null],
     queryFn: () => read({}),
     staleTime: 60_000,
     refetchInterval: 60_000,
+    retry: false,
   });
   const data = query.data;
-  const native = (data?.native.quotas ?? []).filter((quota) => quota.windows.length || quota.plan);
+  const native = (data?.native.quotas ?? []).filter((quota) => quota.windows.length || quota.balances.length || quota.plan);
   const magpie = data?.magpie.quotas ?? [];
+  const external = data?.external.quotas ?? [];
   const cards = [
     ...native.map((quota) => ({ quota, source: "Paseo" })),
     ...magpie.map((quota) => ({ quota, source: "Magpie" })),
+    ...external.map((quota) => ({ quota, source: t("tower.externalLabel") })),
   ];
-  const error = query.isError || data?.native.status === "error" || data?.magpie.status === "error";
+  const needsFeed = config.quotaSource === "external" && !config.externalQuotaFeed;
+  const error = query.isError || [data?.native, data?.magpie, data?.external].some((source) => source?.status === "error");
   const quotaCards = cards.map(({ quota, source }) =>
-    <QuotaCard key={quota.id} quota={quota} source={source} colors={colors} compact={compact} />,
+    <QuotaCard key={quota.id} quota={quota} source={source} showAccountNames={config.showAccountNames} colors={colors} compact={compact} />,
   );
   return (
     <View style={{ gap: 9 }}>
       <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 15, fontWeight: "700" }}>
         {t("tower.subscriptions")}
       </Text>
+      <QuotaSourceOptions current={config.quotaSource} colors={colors}
+        disabled={settings.status !== "ready" || settings.saving}
+        change={(quotaSource) => {
+          if (settings.status === "ready" && quotaSource !== config.quotaSource) {
+            void settings.save({ ...config, quotaSource }, settings.revision);
+          }
+        }} />
       {cards.length > 0 ? (
         <ScrollView horizontal contentContainerStyle={{ gap: 8, paddingBottom: 6 }}>
           {quotaCards}
         </ScrollView>
       ) : null}
-      {query.isLoading || error || cards.length === 0 ? (
+      {query.isLoading || error || needsFeed || cards.length === 0 ? (
         <Text accessibilityLiveRegion="polite" style={{ color: error ? colors.statusWarning : colors.foregroundMuted, fontSize: 12 }}>
-          {t(query.isLoading ? "loading" : error ? (cards.length ? "tower.quotaPartial" : "tower.usageUnavailable") : "tower.quotaEmpty")}
+          {t(needsFeed ? "tower.externalMissing" : query.isLoading ? "loading"
+            : error ? (cards.length ? "tower.quotaPartial" : "tower.usageUnavailable") : "tower.quotaEmpty")}
         </Text>
       ) : null}
     </View>

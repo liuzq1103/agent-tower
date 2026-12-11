@@ -131,11 +131,11 @@ it("projects only route evidence and never requests quota for the active dashboa
   expect(list).toHaveBeenLastCalledWith({ page: { limit: 100, cursor: "next" } });
 });
 
-it("reads subscription windows from Paseo and an optional Magpie feed without exposing accounts", async () => {
+it("shows short account names from Paseo and Magpie and masks them on request", async () => {
   const paseo = {
     providers: { listUsage: async () => ({ fetchedAt: timestamp, providers: [{
       providerId: "plugin:magpie",
-      displayName: "ChatGPT · native-account@example.com",
+      displayName: "Aggregator (ChatGPT · native-account@example.com)",
       status: "available",
       planLabel: "Plus",
       windows: [{ id: "interval", label: "5 小时", usedPct: 25 }],
@@ -153,11 +153,70 @@ it("reads subscription windows from Paseo and an optional Magpie feed without ex
   const nativeOnly = await read(paseo, defaultTowerSettings);
   expect(fetcher).not.toHaveBeenCalled();
   expect(nativeOnly.magpie.status).toBe("off");
-  expect(nativeOnly.native.quotas[0]).toMatchObject({ label: "ChatGPT", windows: [{ label: "5h", remainingPct: 75 }] });
+  expect(nativeOnly.native.quotas[0]).toMatchObject({
+    label: "ChatGPT", accountName: "native-account", windows: [{ label: "5h", remainingPct: 75 }],
+  });
 
   const result = await read(paseo, { ...defaultTowerSettings, magpieEnabled: true });
-  expect(result.magpie.quotas).toMatchObject([{ label: "ChatGPT", windows: [{ label: "7d", remainingPct: 63.5 }] }]);
-  expect(JSON.stringify(result)).not.toMatch(/native-account|magpie-account|example\.com/);
+  expect(result.magpie.quotas).toMatchObject([{
+    label: "ChatGPT", accountName: "magpie-account", windows: [{ label: "7d", remainingPct: 63.5 }],
+  }]);
+  expect(JSON.stringify(result)).not.toContain("example.com");
   expect(towerSubscriptionsRpc.output.parse(result)).toEqual(result);
+  const masked = await read(paseo, { ...defaultTowerSettings, magpieEnabled: true, showAccountNames: false });
+  expect(JSON.stringify(masked)).not.toMatch(/native-account|magpie-account|example\.com/);
   expect(fetcher.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(["/v1/magpie/quotas"]);
+});
+
+it("reads only the selected source and keeps Paseo and Magpie cards separate in both mode", async () => {
+  const data = { fetchedAt: timestamp, providers: [{
+    providerId: "codex", displayName: "ChatGPT (demo@example.com)", status: "available",
+    windows: [{ id: "5h", label: "5h", remainingPct: 25 }],
+  }] };
+  const listUsage = vi.fn().mockResolvedValue(data);
+  const paseo = { providers: { listUsage } } as unknown as Paseo;
+  const fetcher = gateway({
+    "/v1/magpie/quotas?kept=1": { data: [{
+      provider: "codex", name: "ChatGPT", user: "demo@example.com", windows: [{ name: "5h", remaining: 25 }],
+    }] },
+  });
+  const read = createSubscriptionReader(fetcher);
+  const native = await read(paseo, { ...defaultTowerSettings, quotaSource: "paseo", magpieEnabled: true });
+  expect(native.native.quotas).toHaveLength(1);
+  expect(fetcher).not.toHaveBeenCalled();
+  const magpie = await read(paseo, { ...defaultTowerSettings, quotaSource: "magpie" });
+  expect(magpie.magpie.quotas).toHaveLength(1);
+  expect(listUsage).toHaveBeenCalledTimes(1);
+  const both = await read(paseo, { ...defaultTowerSettings, quotaSource: "both" });
+  expect(both.native.quotas).toHaveLength(1);
+  expect(both.magpie.quotas).toHaveLength(1);
+  const merged = await read(paseo, { ...defaultTowerSettings, magpieEnabled: true });
+  expect(merged.native.quotas).toHaveLength(1);
+  expect(merged.magpie.quotas).toEqual([]);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it("normalizes external percentage and balance data with a credential-free GET", async () => {
+  const listUsage = vi.fn();
+  const paseo = { providers: { listUsage } } as unknown as Paseo;
+  const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ providers: [{
+    sourceId: "example", displayName: "Example", account: { label: "demo@example.org" },
+    windows: [{ label: "Weekly", used_percent: "30%" }, { label: "Daily", remainingPct: 0 }],
+    balance: { amount: "12.5", currency: "credits" },
+  }] }));
+  const read = createSubscriptionReader(fetcher);
+  const settings = { ...defaultTowerSettings, quotaSource: "external" as const, externalQuotaFeed: "http://127.0.0.1:8792/quotas" };
+  const result = await read(paseo, settings);
+  expect(result.external.quotas).toMatchObject([{
+    label: "Example", accountName: "demo", windows: [{ label: "7d", remainingPct: 70 }, { label: "24h", remainingPct: 0 }],
+    balances: [{ remaining: 12.5, unit: "credits" }],
+  }]);
+  expect(result.magpie.status).toBe("off");
+  expect(listUsage).not.toHaveBeenCalled();
+  expect(fetcher).toHaveBeenCalledWith(new URL(settings.externalQuotaFeed), expect.objectContaining({
+    method: "GET", credentials: "omit", redirect: "error",
+  }));
+  expect(await read(paseo, { ...settings, externalQuotaFeed: "http://example.org/quotas" }))
+    .toMatchObject({ external: { status: "off", quotas: [] } });
+  expect(fetcher).toHaveBeenCalledTimes(1);
 });

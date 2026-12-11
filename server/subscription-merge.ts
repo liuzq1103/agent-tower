@@ -60,6 +60,7 @@ function mergePair(native: TowerQuota, magpie: TowerQuota, now: number): TowerQu
     ...native,
     plan: native.plan ?? magpie.plan,
     account: native.account ?? magpie.account,
+    accountName: native.accountName ?? magpie.accountName,
     status: native.status === "available" || magpie.status === "available" ? "available" : native.status,
     fetchedAt: magpieUsed && time(magpie.fetchedAt) > time(native.fetchedAt) ? magpie.fetchedAt : native.fetchedAt,
     windows,

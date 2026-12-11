@@ -2,6 +2,21 @@ import { defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
 import { DEFAULT_GRACE_MINUTES, GRACE_MAX_MINUTES, GRACE_MIN_MINUTES } from "./tower";
 
+export const quotaSources = ["auto", "paseo", "magpie", "both", "external"] as const;
+export const languages = ["auto", "zh", "en"] as const;
+
+export function externalQuotaUrl(value: string): URL | null {
+  try {
+    const parsed = new URL(value);
+    if (parsed.username || parsed.password || parsed.hash) return null;
+    if (parsed.protocol === "https:") return parsed;
+    if (parsed.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname)) return parsed;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export const towerSettings = defineSettings({
   id: "tower",
   scope: "host",
@@ -10,6 +25,12 @@ export const towerSettings = defineSettings({
     graceMinutes: z.number().int().min(GRACE_MIN_MINUTES).max(GRACE_MAX_MINUTES).default(DEFAULT_GRACE_MINUTES),
     magpieEnabled: z.boolean().default(false),
     magpiePort: z.number().int().min(1).max(65535).default(3425),
+    language: z.enum(languages).default("auto"),
+    quotaSource: z.enum(quotaSources).default("auto"),
+    showAccountNames: z.boolean().default(true),
+    animate: z.boolean().default(true),
+    refreshSeconds: z.number().int().min(2).max(30).default(3),
+    externalQuotaFeed: z.string().trim().max(2048).refine((value) => !value || externalQuotaUrl(value) !== null).default(""),
   }),
 });
 

@@ -1,7 +1,7 @@
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { createHmac, randomBytes } from "node:crypto";
 import { z } from "zod";
-import type { TowerSettings } from "../shared/tower-settings";
+import { externalQuotaUrl, type TowerSettings } from "../shared/tower-settings";
 import type { LinkedSession, TowerQuota, TowerSubscriptions, TowerUsage } from "../shared/tower-usage";
 import { mergeSubscriptionQuotas } from "./subscription-merge";
 
@@ -34,6 +34,11 @@ const fingerprint = (...parts: unknown[]) => createHmac("sha256", aliasKey).upda
 const accountAlias = (value: string) => `account-${fingerprint(value.trim().toLowerCase())}`;
 const emailIn = (value: string) => value.match(/[a-z0-9._+%-]+@[a-z0-9.-]+\.[a-z]{2,}/i)?.[0];
 
+function shortAccount(value: string | null | undefined) {
+  const short = value?.trim().split("@", 1)[0];
+  return short && /^[\p{L}\p{N} ._+\-]{1,36}$/u.test(short) ? label(short) : null;
+}
+
 function providerLabel(text: string | null | undefined) {
   // UsageSource names may embed a private account after a middle dot or in parentheses.
   return label(text?.split(/[·(]/, 1)[0]);
@@ -63,14 +68,20 @@ export function nativeAdapter(providers: Pick<Paseo["providers"], "listUsage">):
 
 function normalizeNative(provider: NativeUsage["providers"][number], index: number, fetchedAt: string): TowerQuota {
   const id = identifier(provider.providerId);
-  const email = emailIn(provider.displayName);
-  const account = /[·(]/.test(provider.displayName) || provider.displayName.includes("@");
+  const wrapped = /^([^()]+)\(([^()]+)\)\s*$/.exec(provider.displayName);
+  const composite = wrapped?.[2].includes("·") ? wrapped[2] : provider.displayName;
+  const accountDetail = provider.details?.find(({ id }) => /^(?:account|email|username|login)$/i.test(id))?.value;
+  const displayAccount = emailIn(provider.displayName) ?? accountDetail
+    ?? (composite.includes("·") ? composite.split("·", 2)[1] : wrapped?.[2])?.trim();
+  const shownAccount = shortAccount(displayAccount);
+  const email = displayAccount ? emailIn(displayAccount) : null;
   return {
     id: `native-${index}`,
     provider: id ?? "paseo",
-    label: providerLabel(provider.displayName) ?? id ?? "Paseo",
+    label: providerLabel(composite) ?? id ?? "Paseo",
     plan: label(provider.planLabel),
-    account: email ? accountAlias(email) : account ? `account-${fingerprint(provider.providerId, provider.displayName)}` : null,
+    account: email ? accountAlias(email) : shownAccount ? `account-${fingerprint(provider.providerId, displayAccount)}` : null,
+    accountName: shownAccount,
     status: provider.status,
     fetchedAt: time(provider.fetchedAt ?? fetchedAt),
     windows: provider.windows.map((window) => ({
@@ -148,6 +159,7 @@ function magpieQuotas(data: unknown, subscriptionsOnly = false): TowerQuota[] {
       label: providerLabel(entry.name) ?? provider,
       plan: label(entry.plan),
       account,
+      accountName: shortAccount(entry.user),
       status: entry.error ? "error" : (entry.windows?.length || balance) ? "available" : "unavailable",
       fetchedAt: time(entry.readAt),
       windows: (entry.windows ?? []).map((window) => ({
@@ -176,68 +188,137 @@ function magpieModels(data: unknown): MagpieSource["models"] {
 const noMagpie = (status: "off" | "offline"): MagpieSource => ({ status, quotas: [], models: [], rawSessions: [], sessionCount: null });
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
+async function getQuotaJson(url: URL, fetcher: typeof fetch): Promise<unknown> {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), 3_000);
+  try {
+    const response = await fetcher(url, {
+      method: "GET",
+      headers: { accept: "application/json" },
+      credentials: "omit",
+      redirect: "error",
+      signal: abort.signal,
+    });
+    if (!response.ok || !response.body) {
+      abort.abort();
+      throw new Error("Quota response unavailable");
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let bytes = 0;
+    let body = "";
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        bytes += value.byteLength;
+        if (bytes > MAX_BODY_BYTES) throw new Error("Quota response exceeded limit");
+        body += decoder.decode(value, { stream: true });
+      }
+      return JSON.parse(body + decoder.decode()) as unknown;
+    } finally {
+      reader.releaseLock();
+    }
+  } finally {
+    clearTimeout(timer);
+    abort.abort();
+  }
+}
+
 export function magpieJson(port: number, fetcher: typeof fetch) {
   const origin = new URL(`http://127.0.0.1:${port}`);
-  return async (path: string): Promise<unknown> => {
-    const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), 3_000);
-    try {
-      const response = await fetcher(new URL(path, origin), {
-        method: "GET",
-        headers: { accept: "application/json" },
-        credentials: "omit",
-        redirect: "error",
-        signal: abort.signal,
-      });
-      if (!response.ok || !response.body) {
-        abort.abort();
-        throw new Error("Magpie response unavailable");
-      }
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let bytes = 0;
-      let body = "";
-      try {
-        for (;;) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          bytes += value.byteLength;
-          if (bytes > MAX_BODY_BYTES) throw new Error("Magpie response exceeded limit");
-          body += decoder.decode(value, { stream: true });
-        }
-        return JSON.parse(body + decoder.decode()) as unknown;
-      } finally {
-        reader.releaseLock();
-      }
-    } finally {
-      clearTimeout(timer);
-      abort.abort();
-    }
-  };
+  return (path: string) => getQuotaJson(new URL(path, origin), fetcher);
+}
+
+const jsonObject = z.record(z.string(), z.unknown());
+const asObject = (value: unknown) => {
+  const result = jsonObject.safeParse(value);
+  return result.success ? result.data : {};
+};
+const optionalString = (value: unknown) => typeof value === "string" ? value : null;
+const numeric = (value: unknown) => typeof value === "string" || typeof value === "number" ? quotaNumber(value) : null;
+
+function normalizeExternalQuotaFeed(payload: unknown): TowerQuota[] {
+  const root = asObject(payload);
+  const rows = Array.isArray(payload) ? payload : [root.data, root.subscriptions, root.providers].find(Array.isArray);
+  if (!rows) throw new Error("Quota feed has no subscription list");
+  const normalized = rows.map((value: unknown) => {
+    const row = asObject(value);
+    const provider = optionalString(row.provider ?? row.providerId ?? row.sourceId ?? row.id) ?? "external";
+    const rawAccount = row.user ?? row.accountName ?? (typeof row.account === "string" ? row.account : asObject(row.account).label);
+    const rawWindows = Array.isArray(row.windows) ? row.windows : [];
+    const windows = rawWindows.map((item: unknown) => {
+      const window = asObject(item);
+      return {
+        name: optionalString(window.name ?? window.label ?? window.shortLabel),
+        used: numeric(window.usedPct ?? window.usedPercent ?? window.used_percent ?? window.used),
+        remaining: numeric(window.remainingPct ?? window.remainingPercent ?? window.remaining_percent ?? window.remaining),
+        resetsAt: optionalString(window.resetsAt ?? window.resets_at),
+        unlimited: window.unlimited === true,
+      };
+    }).filter((window) => window.unlimited || window.used !== null || window.remaining !== null);
+    const balance = asObject(row.balance);
+    const remaining = numeric(balance.remaining ?? balance.amount ?? (rawWindows.length === 0 ? row.remaining : null));
+    return {
+      provider,
+      name: optionalString(row.name ?? row.displayName ?? row.vendor ?? row.label) ?? provider,
+      plan: optionalString(row.plan ?? row.planLabel ?? row.planName),
+      user: optionalString(rawAccount),
+      readAt: optionalString(row.readAt ?? row.fetchedAt ?? row.updatedAt ?? row.observedAt),
+      windows,
+      balance: remaining === null ? null : { remaining, unit: optionalString(balance.unit ?? balance.currency ?? row.unit) },
+    };
+  }).filter((row) => row.windows.length > 0 || row.balance !== null);
+  return magpieQuotas({ data: normalized }).map((card, index) => ({ ...card, id: `external-${index}` }));
 }
 
 export function createSubscriptionReader(fetcher: typeof fetch = fetch) {
-  let cache: { port: number; until: number; data: Promise<TowerSubscriptions["magpie"]> } | undefined;
-  const readGateway = async (port: number): Promise<TowerSubscriptions["magpie"]> => {
+  type Source = TowerSubscriptions["magpie"];
+  const off: Source = { status: "off", quotas: [] };
+  const cache = new Map<"magpie" | "external", { key: string; expires: number; reading: Promise<Source> }>();
+  const load = async (read: () => Promise<TowerQuota[]>): Promise<Source> => {
     try {
-      const quotas = magpieQuotas(await magpieJson(port, fetcher)("/v1/magpie/quotas?kept=1"), true);
+      const quotas = await read();
       return { status: quotas.length ? "available" : "unavailable", quotas };
     } catch {
       return { status: "error", quotas: [] };
     }
   };
+  const cached = (source: "magpie" | "external", request: { key: string; read: () => Promise<TowerQuota[]> } | null) => {
+    if (!request) {
+      cache.delete(source);
+      return Promise.resolve(off);
+    }
+    const { key, read } = request;
+    const prior = cache.get(source);
+    if (prior?.key === key && prior.expires > Date.now()) return prior.reading;
+    const reading = load(read);
+    cache.set(source, { key, expires: Date.now() + 60_000, reading });
+    return reading;
+  };
   return async (paseo: Paseo, settings: TowerSettings): Promise<TowerSubscriptions> => {
-    const native = nativeAdapter(paseo.providers).read();
-    if (!settings.magpieEnabled) {
-      cache = undefined;
-      return { native: await native, magpie: { status: "off", quotas: [] } };
-    }
-    if (!cache || cache.port !== settings.magpiePort || cache.until <= Date.now()) {
-      cache = { port: settings.magpiePort, until: Date.now() + 60_000, data: readGateway(settings.magpiePort) };
-    }
-    const [providerUsage, magpie] = await Promise.all([native, cache.data]);
-    const merged = mergeSubscriptionQuotas(providerUsage.quotas, magpie.quotas);
-    return { native: { ...providerUsage, quotas: merged.native }, magpie: { ...magpie, quotas: merged.magpie } };
+    const mode = settings.quotaSource;
+    const usePaseo = mode === "auto" || mode === "paseo" || mode === "both";
+    const useMagpie = mode === "magpie" || mode === "both" || (mode === "auto" && settings.magpieEnabled);
+    const externalUrl = mode === "auto" || mode === "external" ? externalQuotaUrl(settings.externalQuotaFeed) : null;
+    const [native, magpie, external] = await Promise.all([
+      usePaseo ? nativeAdapter(paseo.providers).read() : Promise.resolve({ status: "unavailable" as const, quotas: [] }),
+      cached("magpie", useMagpie ? {
+        key: String(settings.magpiePort),
+        read: async () => magpieQuotas(await magpieJson(settings.magpiePort, fetcher)("/v1/magpie/quotas?kept=1"), true),
+      } : null),
+      cached("external", externalUrl ? {
+        key: externalUrl.href,
+        read: async () => normalizeExternalQuotaFeed(await getQuotaJson(externalUrl, fetcher)),
+      } : null),
+    ]);
+    const merged = mode === "auto" ? mergeSubscriptionQuotas(native.quotas, magpie.quotas) : { native: native.quotas, magpie: magpie.quotas };
+    const names = (cards: TowerQuota[]) => settings.showAccountNames ? cards : cards.map(({ accountName: _name, ...card }) => card);
+    return {
+      native: { ...native, quotas: names(merged.native) },
+      magpie: { ...magpie, quotas: names(merged.magpie) },
+      external: { ...external, quotas: names(external.quotas) },
+    };
   };
 }
 

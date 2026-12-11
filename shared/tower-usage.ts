@@ -10,7 +10,7 @@ const windowSchema = z.object({
   resetsAt: timestamp,
   runsOutAt: timestamp,
   unlimited: z.boolean(),
-  source: z.enum(["Paseo", "Magpie"]).optional(),
+  source: z.enum(["Paseo", "Magpie", "External"]).optional(),
 });
 const balanceSchema = z.object({
   label: z.string(),
@@ -23,11 +23,12 @@ const quotaSchema = z.object({
   label: z.string(),
   plan: z.string().nullable(),
   account: z.string().nullable(),
+  accountName: z.string().nullable().optional(),
   status,
   fetchedAt: timestamp,
   windows: z.array(windowSchema),
   balances: z.array(balanceSchema),
-  sources: z.array(z.enum(["Paseo", "Magpie"])).optional(),
+  sources: z.array(z.enum(["Paseo", "Magpie", "External"])).optional(),
 });
 const quotaSourceSchema = z.object({ status, quotas: z.array(quotaSchema) });
 
@@ -37,6 +38,7 @@ export const towerSubscriptionsRpc = defineRpc({
   output: z.object({
     native: quotaSourceSchema,
     magpie: quotaSourceSchema.extend({ status: z.enum(["off", "available", "unavailable", "error"]) }),
+    external: quotaSourceSchema.extend({ status: z.enum(["off", "available", "unavailable", "error"]) }),
   }),
 });
 

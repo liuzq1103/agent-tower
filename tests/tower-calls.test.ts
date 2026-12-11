@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { correlateTrace } from "../server/tower-calls";
 import type { DashboardAgent } from "../shared/agent-tree";
-import { callsForAgent, projectColumns } from "../shared/tower-calls";
+import { callsForAgent, orchestrationGroups, projectColumns } from "../shared/tower-calls";
 
 const at = "2026-12-11T02:00:00Z";
 const now = Date.parse(at);
@@ -52,4 +52,16 @@ it("lays out as many project columns as fit, capped at three", () => {
   expect(projectColumns(3, 1600)).toBe(3);
   expect(projectColumns(9, 1600)).toBe(3);
   expect(projectColumns(4, 700)).toBe(1);
+});
+
+it("keeps concurrent routes grouped under their real root even when it is idle", () => {
+  const root: DashboardAgent = { id: "root", provider: "claude", labels: {}, createdAt: at, status: "idle" };
+  const worker: DashboardAgent = { ...root, id: "worker", parentAgentId: root.id, status: "running" };
+  const nested: DashboardAgent = { ...worker, id: "nested", parentAgentId: worker.id };
+  const other: DashboardAgent = { ...root, id: "other", status: "running" };
+  const rows = [{ agent: worker }, { agent: nested }, { agent: other }];
+  expect(orchestrationGroups(rows, [root, worker, nested, other])).toEqual([
+    { leader: root, rows: rows.slice(0, 2) },
+    { leader: other, rows: rows.slice(2) },
+  ]);
 });

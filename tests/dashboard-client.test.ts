@@ -35,7 +35,8 @@ it("registers only the single active screen under the AgentTower name", () => {
   const source = readFileSync(resolve(__dirname, "../index.client.tsx"), "utf8");
   expect(source.match(/\.addScreen\(/g)).toHaveLength(1);
   expect(source.match(/\.addSidebarHeaderItem\(/g)).toHaveLength(1);
-  expect(source).not.toMatch(/addWorkspacePanel|addSettingsScreen|addTimelineRenderer|openPanel|Agent teams/);
+  expect(source.match(/\.addSettingsScreen\(/g)).toHaveLength(1);
+  expect(source).not.toMatch(/addWorkspacePanel|addTimelineRenderer|openPanel|Agent teams/);
   expect(source).toContain('title: "AgentTower"');
   expect(source).toContain('openScreen({ screenId: TOWER_SCREEN_ID })');
 });

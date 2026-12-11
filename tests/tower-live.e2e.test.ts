@@ -1,7 +1,8 @@
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { settingsRpc } from "@getpaseo/plugin";
 import { randomUUID } from "node:crypto";
-import { createServer, type AddressInfo } from "node:net";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { towerSettings } from "../shared/tower-settings";
 import { towerRoutingRpc } from "../shared/tower-routing";
@@ -36,7 +37,8 @@ describe.skipIf(!url)("installed AgentTower", () => {
     expect(installed.find(({ id }) => id === "agent-tower")?.name).toBe("AgentTower");
     expect(plugin?.clientBundle).toContain("tower-active");
     expect(plugin?.clientBundle.match(/\.addScreen\(/g)).toHaveLength(1);
-    expect(plugin?.clientBundle).not.toMatch(/\.add(?:WorkspacePanel|SettingsScreen)\(|"tower-team"/);
+    expect(plugin?.clientBundle.match(/\.addSettingsScreen\(/g)).toHaveLength(1);
+    expect(plugin?.clientBundle).not.toMatch(/\.addWorkspacePanel\(|"tower-team"/);
   });
 
   it("reads subscription quotas and routing in both modes and restores host settings", async () => {
@@ -52,14 +54,26 @@ describe.skipIf(!url)("installed AgentTower", () => {
       wrote = true;
     };
     let connections = 0;
-    const probe = createServer((socket) => { connections++; socket.destroy(); });
+    const probe = createServer((request, response) => {
+      connections++;
+      if (request.url !== "/quotas") {
+        response.destroy();
+        return;
+      }
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify({ subscriptions: [{
+        provider: "fixture", name: "External subscription", account: { label: "fixture-user@example.com" },
+        windows: [{ label: "7d", remainingPct: 42 }],
+      }] }));
+    });
     await new Promise<void>((resolve, reject) => {
       probe.once("error", reject);
       probe.listen(0, "127.0.0.1", resolve);
     });
     try {
       const port = (probe.address() as AddressInfo).port;
-      await save({ ...values, magpieEnabled: false, magpiePort: port });
+      const defaults = { ...values, quotaSource: "auto" as const, showAccountNames: true, externalQuotaFeed: "" };
+      await save({ ...defaults, magpieEnabled: false, magpiePort: port });
       expect(await readRouting()).toEqual({ status: "off", groups: [], matchedAgentIds: [] });
       const native = towerSubscriptionsRpc.output.parse(await invoke(towerSubscriptionsRpc.name));
       expect(native.native.status).toBe("available");
@@ -67,7 +81,7 @@ describe.skipIf(!url)("installed AgentTower", () => {
       expect(towerCallsRpc.output.parse(await invoke(towerCallsRpc.name))).toEqual({ status: "off", calls: [] });
       expect(connections).toBe(0);
 
-      await save({ ...values, magpieEnabled: true, magpiePort: port });
+      await save({ ...defaults, magpieEnabled: true, magpiePort: port });
       expect(await readRouting()).toEqual({ status: "offline", groups: [], matchedAgentIds: [] });
       const fallback = towerSubscriptionsRpc.output.parse(await invoke(towerSubscriptionsRpc.name));
       expect(fallback.native.status).toBe("available");
@@ -75,7 +89,7 @@ describe.skipIf(!url)("installed AgentTower", () => {
       expect(towerCallsRpc.output.parse(await invoke(towerCallsRpc.name))).toEqual({ status: "unavailable", calls: [] });
       expect(connections).toBeGreaterThan(0);
 
-      await save({ ...values, magpieEnabled: true, magpiePort: Number(process.env.TOWER_E2E_MAGPIE_PORT ?? 3425) });
+      await save({ ...defaults, magpieEnabled: true, magpiePort: Number(process.env.TOWER_E2E_MAGPIE_PORT ?? 3425) });
       const enabled = await readRouting();
       expect(enabled.status).toBe("ready");
       expect(new Set(enabled.matchedAgentIds).size).toBe(enabled.matchedAgentIds.length);
@@ -88,10 +102,22 @@ describe.skipIf(!url)("installed AgentTower", () => {
         ...subscriptions.native.quotas.filter((quota) => quota.sources?.includes("Magpie")),
       ].some((quota) => quota.windows.length > 0)).toBe(true);
       expect(subscriptions.magpie.quotas.every(({ account }) => account === null || /^account-[a-f0-9]{10}$/.test(account))).toBe(true);
+      const namedAccounts = [...subscriptions.native.quotas, ...subscriptions.magpie.quotas]
+        .filter((quota) => /chatgpt|codex/i.test(`${quota.label} ${quota.provider}`))
+        .map(({ accountName }) => accountName).filter(Boolean);
+      expect(namedAccounts.length).toBeGreaterThan(0);
+      expect(namedAccounts.every((name) => !name?.includes("@"))).toBe(true);
       const rawCalls = await invoke(towerCallsRpc.name);
       const calls = towerCallsRpc.output.parse(rawCalls);
       expect(rawCalls).toEqual(calls);
       expect(calls.status).toBe("available");
+
+      await save({ ...defaults, magpieEnabled: false, magpiePort: port, quotaSource: "external",
+        externalQuotaFeed: `http://127.0.0.1:${port}/quotas` });
+      const external = towerSubscriptionsRpc.output.parse(await invoke(towerSubscriptionsRpc.name));
+      expect(external.native.quotas).toEqual([]);
+      expect(external.magpie.status).toBe("off");
+      expect(external.external.quotas).toMatchObject([{ accountName: "fixture-user", windows: [{ remainingPct: 42 }] }]);
     } finally {
       try {
         if (wrote) await save(values);

@@ -4,11 +4,19 @@ AgentTower is a standalone Paseo plugin for seeing which agents are active, how 
 
 ## Use
 
-Open **AgentTower** in the Paseo sidebar or Command Center. Both open the same **Active** screen. Projects fit into one, two or three columns according to available width. Each card shows current agents and their delegates. Expand orchestration to inspect the full tree. Projects with a recently returned Magpie call stay visible briefly so the response can be seen.
+Open **AgentTower** in the Paseo sidebar or Command Center. The single **Active** screen opens with each project's orchestration diagram expanded above the subscription cards. Projects use one column on narrow layouts, two when there is room, and up to three on wide displays. Active work is grouped under the Paseo agent that started the branch, including when that agent is idle. Wide cards arrange the orchestrator and calls side by side. Narrow cards stack them. Projects with a recently returned Magpie call stay visible briefly.
 
-The **Magpie** switch enables live calls for the current Paseo host. A row links a gateway request to an agent only when the full session ID matches uniquely. It shows the responding provider, model version where known, request state and measured or estimated token counts. When a displayed request completes, a dot moves toward the requesting agent. Reply previews read a short assistant excerpt from that Paseo session on demand.
+The **Magpie** switch enables live calls for the current Paseo host. A row links a gateway request to an agent only when the full session ID matches uniquely. It shows the responding provider, model version where known, request state and measured or estimated token counts. A moving dot follows each active request. When a displayed request completes, the dot moves toward the requesting agent. Reply previews read a short assistant excerpt from that Paseo session on demand. With Magpie disabled, the diagram uses Paseo's agent activity and configured models. The layout and edge motion were inspired by [React Flow examples](https://reactflow.dev/examples) and [Animating Edges](https://next.reactflow.dev/examples/edges/animating-edges).
 
-**Subscription quota** shows a horizontal row of account cards with plan, remaining quota and reset time. Paseo usage is available by default. With Magpie enabled, AgentTower merges duplicates when the account matches or the two sources have one unambiguous matching subscription window. It prefers a usable, unexpired reading, then the newer reading and then Paseo if timestamps tie. Windows available from only one source are retained. Separate accounts remain separate.
+**Subscription quota** shows the account name when provided, plus plan, remaining quota and reset time. Email addresses are shortened to the part before `@`. Turn off **Show account names** for anonymous account aliases. Choose the source above the quota cards or in **Settings → Plugins → AgentTower**.
+
+- **Automatic merge** reads Paseo and, if live Magpie routing is enabled, Magpie. It merges matching accounts or one unambiguous matching subscription window. The usable, unexpired reading wins per window, followed by the newer reading and then Paseo if timestamps tie. Unique windows and separate accounts are retained. A configured external feed is displayed alongside these sources.
+- **Paseo only** reads subscriptions from the current Paseo host.
+- **Magpie only** reads subscriptions from the configured Magpie port. The live routing switch can be off.
+- **Paseo + Magpie separately** shows both sets of cards for comparison.
+- **External only** reads the URL set under Advanced settings.
+
+AgentTower settings are saved per Paseo host. Set the interface to follow Paseo, use English or use Simplified Chinese. The animation follows system reduced-motion preferences and can also be disabled in AgentTower. Advanced settings control the Magpie loopback port, live-route refresh interval and external quota URL.
 
 ## Install
 
@@ -16,7 +24,23 @@ From this checkout, run `npm install`, then `paseo plugin install .`. Open the s
 
 ## Data
 
-AgentTower reads project, workspace, agent, timeline and native subscription data through Paseo. Magpie starts off. When enabled, AgentTower reads `/api/hello`, `/v1/models`, `/v1/magpie/usage`, `/v1/magpie/trace` and `/v1/magpie/quotas?kept=1` from the loopback gateway on the selected Paseo host. The default port is 3425. The gateway session IDs and raw account identities stay on that host.
+AgentTower reads project, workspace, agent, timeline and native subscription data through Paseo. Magpie starts off. Live routing reads `/api/hello`, `/v1/models`, `/v1/magpie/usage` and `/v1/magpie/trace`. A Magpie quota source reads `/v1/magpie/quotas?kept=1`. These requests use the loopback gateway on the selected Paseo host. The default port is 3425. Gateway session IDs and full account addresses stay on that host.
+
+For CC Switch or another tool, supply a compatible read-only quota feed. CC Switch's [usage query](https://github.com/farion1231/cc-switch-website/blob/main/public/docs/en/2-providers/2.5-usage-query.md) is app-local. The CC Switch proxy port alone cannot supply subscription quotas. AgentTower can read a compatible bridge and continues to get orchestration from Paseo. Enter an HTTPS URL or an HTTP loopback URL as seen by the Paseo daemon. The request uses GET without credentials or redirects. The feed accepts an array or an object with a `subscriptions`, `providers` or `data` array. A minimal response is:
+
+```json
+{
+  "subscriptions": [{
+    "provider": "codex",
+    "name": "ChatGPT",
+    "plan": "Plus",
+    "account": { "label": "example-user" },
+    "windows": [{ "label": "7d", "remainingPct": 42, "resetsAt": "2027-01-01T12:00:00Z" }]
+  }]
+}
+```
+
+Windows also accept `usedPct` and `unlimited`. For a balance-based feed, supply `balance` with `remaining` and `unit`.
 
 ## Develop
 
@@ -26,6 +50,6 @@ npm test
 paseo plugin reload agent-tower
 ```
 
-Set `TOWER_E2E_URL` to the local daemon WebSocket URL and run `npx vitest run tests/tower-live.e2e.test.ts` to test both routing modes against the installed plugin. Set `TOWER_E2E_MAGPIE_PORT` when the gateway uses a different port. The test restores AgentTower's host settings.
+Set `TOWER_E2E_URL` to the local daemon WebSocket URL and run `npx vitest run tests/tower-live.e2e.test.ts` to test both routing modes and an external quota fixture against the installed plugin. Set `TOWER_E2E_MAGPIE_PORT` when the gateway uses a different port. The test restores AgentTower's host settings.
 
 AgentTower uses dashboard and agent-tree code from [paseo-agent-team](https://github.com/gyuha/paseo-agent-team), distributed under the MIT license.

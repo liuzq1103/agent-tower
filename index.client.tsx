@@ -1,11 +1,14 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { TOWER_SCREEN_ID, TowerScreen, TowerSidebarItem } from "./client/TowerScreen";
+import { TowerSettingsScreen } from "./client/TowerSettings";
 
 export default function contribute(client: PluginClientContext) {
+  const settingsId = "tower-settings";
+  const disposeSettings = client.addSettingsScreen({ id: settingsId, title: "AgentTower", icon: "Settings", Component: TowerSettingsScreen });
   const disposeScreen = client.addScreen({
     id: TOWER_SCREEN_ID,
     title: "AgentTower",
-    Component: (props) => <TowerScreen key={props.host.id} {...props} />,
+    Component: (props) => <TowerScreen key={props.host.id} {...props} openSettings={() => client.openSettings(settingsId)} />,
   });
   const disposeSidebar = client.addSidebarHeaderItem({
     id: TOWER_SCREEN_ID,
@@ -26,5 +29,6 @@ export default function contribute(client: PluginClientContext) {
     disposeCommand();
     disposeSidebar();
     disposeScreen();
+    disposeSettings();
   };
 }

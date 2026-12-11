@@ -1,33 +1,35 @@
 import type { PluginScreenProps, PluginSidebarItemProps } from "@getpaseo/plugin/client";
-import { useRpc, useTranslation } from "@getpaseo/plugin/client";
+import { useRpc } from "@getpaseo/plugin/client";
 import { Loading, SidebarRow } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, ScrollView, Switch, Text, View } from "react-native";
 import { agentActivity, parentOf, type DashboardAgent } from "../shared/agent-tree";
-import { callsForAgent, projectColumns, towerCallsRpc, type TowerCall } from "../shared/tower-calls";
-import { AgentDashboardView, useDashboardData } from "./AgentDashboard";
-import { messages } from "./i18n";
-import { AgentActivityRow } from "./ProjectActivity";
+import { callsForAgent, isInFlight, orchestrationGroups, projectColumns, towerCallsRpc, type TowerCall } from "../shared/tower-calls";
+import { useDashboardData } from "./AgentDashboard";
+import { TowerLanguage, useTowerTranslation } from "./i18n";
+import { AgentActivityRow, agentLabel, FlowLine, useOrchestrationMotion } from "./ProjectActivity";
 import { SubscriptionQuotas } from "./SubscriptionQuotas";
 
 export const TOWER_SCREEN_ID = "tower-active";
 
-type ProjectSection = { name: string; workspaceIds: string[]; agents: DashboardAgent[] };
+type ProjectSection = { name: string; agents: DashboardAgent[] };
 type ActivityRow = { agent: DashboardAgent; parent?: DashboardAgent; calls: TowerCall[] };
 
-function ProjectCard({ project, rows, width, data, colors, compact, showGateway, open }: {
+function ProjectCard({ project, rows, width, colors, compact, showGateway, animate, open }: {
   project: ProjectSection;
   rows: ActivityRow[];
   width?: number;
-  data: ReturnType<typeof useDashboardData>;
   colors: PluginScreenProps["theme"]["colors"];
   compact: boolean;
   showGateway: boolean;
+  animate: boolean;
   open?: (id: string) => void;
 }) {
-  const [showTree, setShowTree] = useState(false);
-  const { t } = useTranslation(messages);
+  const [showTree, setShowTree] = useState(true);
+  const { t } = useTowerTranslation();
+  const groups = useMemo(() => orchestrationGroups(rows, project.agents), [project.agents, rows]);
+  const wide = (width ?? 0) >= 730;
   const working = rows.filter(({ agent }) => agentActivity(agent) === "working").length;
   const awaiting = rows.filter(({ agent }) => agentActivity(agent) === "awaiting").length;
   return (
@@ -47,10 +49,42 @@ function ProjectCard({ project, rows, width, data, colors, compact, showGateway,
           <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{t(showTree ? "tower.hideTree" : "tower.showTree")}</Text>
         </Pressable>
       </View>
-      {rows.map(({ agent, parent, calls }) => (
-        <AgentActivityRow key={agent.id} agent={agent} parent={parent} shownCalls={calls} colors={colors} showGateway={showGateway} open={open} />
-      ))}
-      {showTree ? <AgentDashboardView data={data} agents={project.agents} workspaceIds={project.workspaceIds} colors={colors} compact={compact} open={open} /> : null}
+      {showTree ? groups.map(({ leader, rows: members }) => {
+        const delegates = members.some(({ agent }) => agent.id !== leader.id);
+        const inProgress = members.some(({ agent, calls }) => agentActivity(agent) === "working" || calls.some(isInFlight));
+        return (
+          <View key={leader.id} style={{ flexDirection: wide && delegates ? "row" : "column", alignItems: "stretch",
+            padding: 10, backgroundColor: colors.surface2, borderRadius: 9 }}>
+            {delegates ? (
+              <View style={{ flexDirection: wide ? "row" : "column", alignItems: wide ? "center" : "stretch",
+                width: wide ? "22%" : undefined }}>
+                <View style={{ flex: wide ? 1 : undefined, minWidth: 0, gap: 4, padding: 9, borderRadius: 8,
+                  backgroundColor: colors.surface0, borderColor: inProgress ? colors.accent : colors.border, borderWidth: 1 }}>
+                  <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{t("tower.flowParent")}</Text>
+                  <Text style={{ color: colors.foreground, fontWeight: "700", fontSize: 13 }} numberOfLines={2}>{agentLabel(leader)}</Text>
+                  {leader.model ? <Text style={{ color: colors.foregroundMuted, fontSize: 11 }} numberOfLines={1}>{leader.model}</Text> : null}
+                </View>
+                <FlowLine active={inProgress} animate={animate} colors={colors} branch vertical={!wide} />
+              </View>
+            ) : null}
+            <View style={{ flex: 1, minWidth: 0, gap: 7,
+              borderLeftWidth: delegates ? 2 : 0, marginLeft: delegates && !wide ? 8 : 0,
+              paddingLeft: delegates && !wide ? 7 : 0, borderColor: inProgress ? colors.accent : colors.border }}>
+              {members.map(({ agent, parent, calls }) => (
+                <View key={agent.id} style={{ flexDirection: delegates && wide ? "row" : "column", alignItems: delegates && wide ? "center" : "stretch" }}>
+                  {delegates && wide ? <FlowLine active={agentActivity(agent) === "working" || calls.some(isInFlight)}
+                    animate={animate} colors={colors} branch /> : null}
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <AgentActivityRow agent={agent} parent={parent?.id === leader.id ? undefined : parent}
+                      shownCalls={calls} colors={colors} showGateway={showGateway} animate={animate}
+                      split={wide} open={open} />
+                  </View>
+                </View>
+              ))}
+            </View>
+          </View>
+        );
+      }) : null}
     </View>
   );
 }
@@ -62,18 +96,25 @@ export function TowerSidebarItem({ currentScreen, openScreen }: PluginSidebarIte
   );
 }
 
-export function TowerScreen({ theme, host, layout, navigation }: PluginScreenProps) {
-  const { t } = useTranslation(messages);
-  const data = useDashboardData(host.id);
+type TowerScreenProps = PluginScreenProps & { openSettings: () => void };
+
+export function TowerScreen(props: TowerScreenProps) {
+  const data = useDashboardData(props.host.id);
+  return <TowerLanguage.Provider value={data.routing.config.language}><TowerScreenContent {...props} data={data} /></TowerLanguage.Provider>;
+}
+
+function TowerScreenContent({ theme, host, layout, navigation, openSettings, data }: TowerScreenProps & { data: ReturnType<typeof useDashboardData> }) {
+  const { t } = useTowerTranslation();
   const { colors } = theme;
   const { settings, config, status } = data.routing;
+  const animate = useOrchestrationMotion(config.animate);
   const readCalls = useRpc(towerCallsRpc);
   const trace = useQuery({
     queryKey: ["agent-tower", "calls", host.id, config.magpiePort],
     queryFn: () => readCalls({}),
     enabled: config.magpieEnabled,
-    refetchInterval: 3_000,
-    staleTime: 2_000,
+    refetchInterval: config.refreshSeconds * 1_000,
+    staleTime: Math.min(2_000, config.refreshSeconds * 1_000),
     retry: false,
   });
   const traceReady = config.magpieEnabled && !trace.isError && trace.data?.status === "available";
@@ -103,10 +144,8 @@ export function TowerScreen({ theme, host, layout, navigation }: PluginScreenPro
       if (workspace.archivingAt) continue;
       const project = projects.get(workspace.projectId) ?? {
         name: names.get(workspace.projectId) || workspace.projectCustomName || workspace.projectDisplayName,
-        workspaceIds: [],
         agents: [],
       };
-      project.workspaceIds.push(workspace.id);
       projects.set(workspace.projectId, project);
       byWorkspace.set(workspace.id, project);
     }
@@ -125,7 +164,7 @@ export function TowerScreen({ theme, host, layout, navigation }: PluginScreenPro
   }), [sections, byAgent, now]);
   const gap = 14;
   const columns = layout.compact ? 1 : projectColumns(visible.length, width);
-  const cardWidth = width ? Math.min(1040, Math.floor((width - (columns - 1) * gap) / columns)) : undefined;
+  const cardWidth = width ? Math.floor((width - (columns - 1) * gap) / columns) : undefined;
   const open = navigation ? (agentId: string) => navigation.openAgent({ agentId, serverId: host.id }) : undefined;
   const loading = data.agents.isLoading || data.workspaces.isLoading || data.projects.isLoading;
   const error = data.agents.isError || data.workspaces.isError || data.projects.isError;
@@ -144,12 +183,15 @@ export function TowerScreen({ theme, host, layout, navigation }: PluginScreenPro
             onValueChange={(magpieEnabled) => {
               if (settings.status === "ready") void settings.save({ ...config, magpieEnabled }, settings.revision);
             }} />
+          <Pressable accessibilityRole="button" onPress={openSettings}
+            style={{ paddingVertical: 5, paddingHorizontal: 8, borderRadius: 6, borderWidth: 1, borderColor: colors.border }}>
+            <Text style={{ color: colors.foreground, fontSize: 12 }}>{t("tower.preferences")}</Text>
+          </Pressable>
         </View>
       </View>
       {settings.saveError || settings.status === "invalid" || settings.status === "error" ? (
         <Text accessibilityRole="alert" style={{ color: colors.statusDanger, fontSize: 12 }}>{t("tower.settingsError")}</Text>
       ) : null}
-      <SubscriptionQuotas hostId={host.id} magpieEnabled={config.magpieEnabled} magpiePort={config.magpiePort} colors={colors} compact={layout.compact} />
       <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 15, fontWeight: "700" }}>{t("tower.activeProjects")}</Text>
       {loading ? <Loading /> : null}
       {error ? <Text accessibilityRole="alert" style={{ color: colors.statusDanger }}>{t("dashboardError")}</Text> : null}
@@ -160,10 +202,11 @@ export function TowerScreen({ theme, host, layout, navigation }: PluginScreenPro
       <View onLayout={({ nativeEvent }) => setWidth(nativeEvent.layout.width)}
         style={{ alignSelf: "stretch", flexDirection: "row", flexWrap: "wrap", alignItems: "flex-start", gap }}>
         {!loading && !error ? visible.map(({ id, project, rows }) => (
-          <ProjectCard key={id} project={project} rows={rows} width={cardWidth} data={data} colors={colors}
-            compact={layout.compact || columns > 1} showGateway={traceReady} open={open} />
+          <ProjectCard key={id} project={project} rows={rows} width={cardWidth} colors={colors}
+            compact={layout.compact || columns > 1} showGateway={traceReady} animate={animate} open={open} />
         )) : null}
       </View>
+      <SubscriptionQuotas hostId={host.id} config={config} settings={settings} colors={colors} compact={layout.compact} />
     </ScrollView>
   );
 }
