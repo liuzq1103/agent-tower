@@ -20,7 +20,14 @@ AgentTower settings are saved per Paseo host. Set the interface to follow Paseo,
 
 ## Install
 
-From this checkout, run `npm install`, then `paseo plugin install .`. Open the sidebar entry after Paseo loads the plugin. The runtime ID is `agent-tower`.
+Install from GitHub or npm, then open the sidebar entry after Paseo loads the plugin. The runtime ID is `agent-tower`.
+
+```sh
+paseo plugin add git:liuzq1103/agent-tower
+paseo plugin add npm:@liuzq1103/agent-tower
+```
+
+From a checkout, run `npm install`, then `paseo plugin install .`.
 
 ## Data
 

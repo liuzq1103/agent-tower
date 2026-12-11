@@ -1,12 +1,22 @@
 {
-  "name": "agent-tower",
-  "private": true,
-  "version": "0.2.22",
+  "name": "@liuzq1103/agent-tower",
+  "version": "0.0.1",
   "license": "MIT",
   "description": "A read-only Paseo dashboard for active agent routing and orchestration by project.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/liuzq1103/agent-tower.git"
+  },
+  "homepage": "https://github.com/liuzq1103/agent-tower#readme",
+  "bugs": "https://github.com/liuzq1103/agent-tower/issues",
+  "publishConfig": {
+    "access": "public"
+  },
   "files": [
     "paseo-plugin.json",
     "OVERVIEW.md",
+    "README.md",
+    "LICENSE",
     "index.client.tsx",
     "index.server.ts",
     "client/",
