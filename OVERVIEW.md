@@ -2,8 +2,8 @@
 
 AgentTower provides a single read-only Active screen for monitoring agent routing and orchestration in Paseo.
 
-- The dashboard opens on animated orchestration diagrams, with active projects arranged in up to three columns. Each card maps active branches to their originating agent and the available model routes.
-- Subscription cards show the account, source, remaining percentage and reset time. Automatic mode combines matching Paseo and Magpie quotas. Source selection also supports a user-configured external JSON feed.
+- Subscription cards sit at the top of the dashboard and show the account, source, remaining percentage and reset time. Automatic mode combines matching Paseo and Magpie quotas. Source selection also supports a user-configured external JSON feed.
+- Active projects sit below the quotas, arranged in up to three columns. Their expanded orchestration diagrams map active branches to their originating agent and the available model routes.
 - The optional Magpie switch adds live gateway calls matched by full session ID. AgentTower shows the request state, the serving model where known, and measured or estimated tokens. A return animation marks observed completions.
 - Opening a reply preview reads a short assistant excerpt from the corresponding Paseo session.
 

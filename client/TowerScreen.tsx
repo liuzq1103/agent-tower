@@ -189,6 +189,7 @@ function TowerScreenContent({ theme, host, layout, navigation, openSettings, dat
           </Pressable>
         </View>
       </View>
+      <SubscriptionQuotas hostId={host.id} config={config} settings={settings} colors={colors} compact={layout.compact} />
       {settings.saveError || settings.status === "invalid" || settings.status === "error" ? (
         <Text accessibilityRole="alert" style={{ color: colors.statusDanger, fontSize: 12 }}>{t("tower.settingsError")}</Text>
       ) : null}
@@ -206,7 +207,6 @@ function TowerScreenContent({ theme, host, layout, navigation, openSettings, dat
             compact={layout.compact || columns > 1} showGateway={traceReady} animate={animate} open={open} />
         )) : null}
       </View>
-      <SubscriptionQuotas hostId={host.id} config={config} settings={settings} colors={colors} compact={layout.compact} />
     </ScrollView>
   );
 }

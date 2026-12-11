@@ -11,7 +11,7 @@ Fork of `gyuha/paseo-agent-team` (MIT) developed locally as an independent Paseo
 - [x] M4 Area B quota panel + linking
 - [x] M5 Archive + end-to-end + history review
 
-**Current checkpoint:** The single AgentTower screen opens with animated orchestration above the subscription quotas. Paseo Settings holds host-specific language, animation, account visibility and data source preferences. The M0–M5 notes below record the earlier multi-page implementation.
+**Current checkpoint:** The single AgentTower screen opens with subscription quotas at the top and expanded project orchestration below. Paseo Settings holds host-specific language, animation, account visibility and data source preferences. The M0–M5 notes below record the earlier multi-page implementation.
 
 **First step on resume:** Inspect AgentTower on a desktop with working GUI access. Check the initial diagram at one, two and three project columns, the completion animation, and the Settings link. The live routing and external quota smoke test is `tests/tower-live.e2e.test.ts`. README documents how to run it.
 
