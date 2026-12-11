@@ -1,6 +1,7 @@
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { describe, expect, it, vi } from "vitest";
 import { createUsageReader, linkSessions, magpieAdapter } from "../server/tower-usage";
+import { createRoutingReader } from "../server/tower-routing";
 import { defaultTowerSettings } from "../shared/tower-settings";
 import { towerUsageRpc } from "../shared/tower-usage";
 
@@ -109,4 +110,23 @@ describe("Tower usage sources", () => {
     const sessions = ["shared", "uni", "Unique", "unique ", "unique", "duplicate", "duplicate"].map((id) => ({ id, calls: 1 }));
     expect(linkSessions(agents, sessions).map(({ agentId }) => agentId)).toEqual(["three"]);
   });
+});
+
+it("projects only route evidence and never requests quota for the active dashboard", async () => {
+  const fetcher = gateway();
+  const paseo = fixturePaseo();
+  const entry = { agent: { id: "host-agent", persistence: { sessionId: "provider-session", provider: "codex" } } };
+  const list = vi.fn().mockResolvedValueOnce({ entries: [], pageInfo: { nextCursor: "next" } })
+    .mockResolvedValueOnce({ entries: [entry], pageInfo: { nextCursor: null } });
+  const api = { ...paseo, agents: { list } } as unknown as Paseo;
+  const read = createRoutingReader(fetcher);
+  expect(await read(api, defaultTowerSettings)).toEqual({ status: "off", groups: [], matchedAgentIds: [] });
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(list).not.toHaveBeenCalled();
+
+  const routing = await read(api, { ...defaultTowerSettings, magpieEnabled: true });
+  expect(routing).toEqual({ status: "ready", groups: ["group/example"], matchedAgentIds: ["host-agent"] });
+  expect(fetcher.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(["/api/hello", "/v1/models", "/v1/magpie/usage"]);
+  expect(paseo.providers.listUsage).not.toHaveBeenCalled();
+  expect(list).toHaveBeenLastCalledWith({ page: { limit: 100, cursor: "next" } });
 });

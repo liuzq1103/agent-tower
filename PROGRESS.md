@@ -1,4 +1,4 @@
-# Agent Tower — PROGRESS
+# AgentTower — PROGRESS
 
 Fork of `gyuha/paseo-agent-team` (MIT) developed locally as an independent Paseo plugin.
 
@@ -11,9 +11,9 @@ Fork of `gyuha/paseo-agent-team` (MIT) developed locally as an independent Paseo
 - [x] M4 Area B quota panel + linking
 - [x] M5 Archive + end-to-end + history review
 
-**Current checkpoint:** M0–M5 implemented. TypeScript, default tests, installed plugin reload, live dual-mode RPC checks and archive persistence checks passed. Desktop visual inspection is pending because the Windows computer-use pipe was unavailable.
+**Current checkpoint:** AgentTower is now a single Active screen for per-project routing and orchestration. The M0–M5 notes below record the earlier multi-page implementation. Its former page registrations and management RPCs have been removed.
 
-**First step on resume:** Verify the latest commit and run `npm run typecheck` and `npm test`. The live smoke test is `tests/tower-live.e2e.test.ts` and its environment variables are documented in README. Inspect the desktop layout when a Paseo GUI connection becomes available.
+**First step on resume:** Run `npm run typecheck` and `npm test`. The live routing smoke test is `tests/tower-live.e2e.test.ts` and its environment variables are documented in README. Inspect the desktop layout when a Paseo GUI connection becomes available.
 
 ## Verified facts
 
@@ -65,3 +65,5 @@ Fork of `gyuha/paseo-agent-team` (MIT) developed locally as an independent Paseo
 - M4: Host settings expose a five-to-ten-minute grace period, opt-in Magpie integration and a loopback port. The quota panel displays native windows and balances, anonymous Magpie quota accounts and linked Magpie sessions. Card-to-panel links select the correct source, and panel selections highlight matching cards and can open their native sessions.
 - M5: End & archive requires confirmation and an inactive session. Paseo unloads the live agent on archive and clears its last-turn usage fields. Agent Tower writes the two numeric counts to a versioned Paseo timeline item before archiving, then joins them with native archive metadata in the history view. Historic sessions without a saved count remain readable.
 - M5 verification: 514 default tests passed. The two live smoke tests checked zero gateway connections with the integration off, native usage with an unreachable integration, live sanitized quota and full-ID matches with the integration on, restoration of host settings and archive idempotence with non-null token counts. The local Magpie service and its settings were left alone. The desktop UI could not be inspected because the Windows computer-use pipe was unavailable.
+- 2026-12-11 scope correction: AgentTower now has one Active route from both sidebar and Command Center. It groups native Paseo sessions by project, shows active trees and configured models, and optionally overlays exact Magpie route matches. The installed client package exposes exactly one screen. Team management, quotas and archive UI and RPCs are no longer registered. The runtime ID remains `agent-tower` to reuse the existing installation and host preferences.
+- Scope correction verification: TypeScript, local reload and 519 tests passed, including the installed client catalog, both routing modes and rejection of the retired RPCs. The Windows desktop inspection was blocked by the unavailable computer-use pipe.

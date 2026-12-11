@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.2.22",
   "license": "MIT",
-  "description": "Project-scoped agent teams for Paseo: one role per workspace, each with its own provider and model, led by an orchestrator.",
+  "description": "A read-only Paseo dashboard for active agent routing and orchestration by project.",
   "files": [
     "paseo-plugin.json",
     "OVERVIEW.md",

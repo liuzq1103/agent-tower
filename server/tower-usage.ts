@@ -152,7 +152,7 @@ function magpieModels(data: unknown): MagpieSource["models"] {
 const noMagpie = (status: "off" | "offline"): MagpieSource => ({ status, quotas: [], models: [], rawSessions: [], sessionCount: null });
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
-export function magpieAdapter(port: number, fetcher: typeof fetch = fetch): DataSourceAdapter<MagpieSource> {
+export function magpieAdapter(port: number, fetcher: typeof fetch = fetch, includeQuotas = true): DataSourceAdapter<MagpieSource> {
   const origin = new URL(`http://127.0.0.1:${port}`);
   const readJson = async (path: string): Promise<unknown> => {
     const abort = new AbortController();
@@ -198,7 +198,7 @@ export function magpieAdapter(port: number, fetcher: typeof fetch = fetch): Data
         return noMagpie("offline");
       }
       const [quotas, models, usage] = await Promise.allSettled([
-        readJson("/v1/magpie/quotas?kept=1").then(magpieQuotas),
+        includeQuotas ? readJson("/v1/magpie/quotas?kept=1").then(magpieQuotas) : Promise.resolve([]),
         readJson("/v1/models").then(magpieModels),
         readJson("/v1/magpie/usage").then((data) => {
           const parsed = usageEnvelope.parse(data);
