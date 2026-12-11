@@ -4,9 +4,11 @@ AgentTower is a standalone Paseo plugin for seeing which agents are active, how 
 
 ## Use
 
-Open **AgentTower** in the Paseo sidebar or Command Center. Both open the same **Active** screen. Each project has its own tree and working and awaiting counts. Active branches retain their ancestors. Idle siblings fold behind **+N idle**, and recently idle agents stay on screen during the grace period. Clicking an agent card opens its Paseo session.
+Open **AgentTower** in the Paseo sidebar or Command Center. Both open the same **Active** screen. A project appears while an agent or subagent is working or awaiting attention. Active branches retain their ancestors. Idle siblings fold behind **+N idle**, and recently idle agents can stay visible within an active project during the grace period. Clicking an agent card opens its Paseo session.
 
 Cards show the configured provider and model. The **Magpie** switch on the Active screen enables optional route matching for the current Paseo host. A Magpie badge requires a unique full-ID match against a gateway usage session. The available gateway data does not identify the model that handled each request or the fallback decision.
+
+**Subscription quota** shows a horizontal row of account cards. Each card shows the source, plan, remaining quota and reset time when available. Paseo usage is shown by default, including usage sources registered with Paseo. The Magpie switch adds subscription and plan windows from the local gateway. Readings from the two sources have separate labels. A past reset time is marked while the plugin waits for updated data.
 
 ## Install
 
@@ -14,7 +16,7 @@ From this checkout, run `npm install`, then `paseo plugin install .`. Open the s
 
 ## Data
 
-AgentTower reads project, workspace, agent and timeline data through Paseo. Magpie starts off. When enabled, AgentTower reads `/api/hello`, `/v1/models` and `/v1/magpie/usage` from the loopback gateway on the selected Paseo host. The default port is 3425. Request and account identifiers stay on that host. AgentTower operates on existing sessions and leaves team files and agent lifecycle operations to their respective Paseo features.
+AgentTower reads project, workspace, agent, timeline and native subscription data through Paseo. Magpie starts off. When enabled, AgentTower reads `/api/hello`, `/v1/models`, `/v1/magpie/usage` and `/v1/magpie/quotas?kept=1` from the loopback gateway on the selected Paseo host. The default port is 3425. The gateway session IDs and raw account identities stay on that host.
 
 ## Develop
 

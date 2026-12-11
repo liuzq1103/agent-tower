@@ -1,9 +1,9 @@
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { describe, expect, it, vi } from "vitest";
-import { createUsageReader, linkSessions, magpieAdapter } from "../server/tower-usage";
+import { createSubscriptionReader, createUsageReader, linkSessions, magpieAdapter } from "../server/tower-usage";
 import { createRoutingReader } from "../server/tower-routing";
 import { defaultTowerSettings } from "../shared/tower-settings";
-import { towerUsageRpc } from "../shared/tower-usage";
+import { towerSubscriptionsRpc, towerUsageRpc } from "../shared/tower-usage";
 
 type Paseo = PluginHandlerContext["paseo"];
 const timestamp = "2026-01-01T12:00:00Z";
@@ -129,4 +129,35 @@ it("projects only route evidence and never requests quota for the active dashboa
   expect(fetcher.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(["/api/hello", "/v1/models", "/v1/magpie/usage"]);
   expect(paseo.providers.listUsage).not.toHaveBeenCalled();
   expect(list).toHaveBeenLastCalledWith({ page: { limit: 100, cursor: "next" } });
+});
+
+it("reads subscription windows from Paseo and an optional Magpie feed without exposing accounts", async () => {
+  const paseo = {
+    providers: { listUsage: async () => ({ fetchedAt: timestamp, providers: [{
+      providerId: "plugin:magpie",
+      displayName: "ChatGPT · native-account@example.com",
+      status: "available",
+      planLabel: "Plus",
+      windows: [{ id: "interval", label: "5 小时", usedPct: 25 }],
+    }] }) },
+  } as unknown as Paseo;
+  const fetcher = gateway({
+    "/v1/magpie/quotas?kept=1": { data: [{
+      provider: "codex", kind: "subscription", name: "ChatGPT", user: "magpie-account@example.com",
+      windows: [{ name: "7 days", remaining: "63.5%", resetsAt: timestamp }],
+    }, {
+      provider: "other", kind: "balance", windows: [{ name: "Daily", remaining: 10 }],
+    }] },
+  });
+  const read = createSubscriptionReader(fetcher);
+  const nativeOnly = await read(paseo, defaultTowerSettings);
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(nativeOnly.magpie.status).toBe("off");
+  expect(nativeOnly.native.quotas[0]).toMatchObject({ label: "ChatGPT", windows: [{ label: "5h", remainingPct: 75 }] });
+
+  const result = await read(paseo, { ...defaultTowerSettings, magpieEnabled: true });
+  expect(result.magpie.quotas).toMatchObject([{ label: "ChatGPT", windows: [{ label: "7d", remainingPct: 63.5 }] }]);
+  expect(JSON.stringify(result)).not.toMatch(/native-account|magpie-account|example\.com/);
+  expect(towerSubscriptionsRpc.output.parse(result)).toEqual(result);
+  expect(fetcher.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(["/v1/magpie/quotas"]);
 });

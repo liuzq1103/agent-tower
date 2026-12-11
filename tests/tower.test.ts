@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { agentNode, type AgentNode, type DashboardAgent } from "../shared/agent-tree";
-import { clampGraceMinutes, commonTheme, displayTitle, isPlaceholderTitle, pruneTree, towerActivity, towerForest, trackActive, type TowerActivity } from "../shared/tower";
+import { clampGraceMinutes, commonTheme, displayTitle, isPlaceholderTitle, projectHasActiveWork, pruneTree, towerActivity, towerForest, trackActive, type TowerActivity } from "../shared/tower";
 
 const NOW = Date.parse("2026-01-01T12:00:00Z");
 const MIN = 60_000;
@@ -37,6 +37,15 @@ describe("grace state machine", () => {
 });
 
 const by = (map: Record<string, TowerActivity>) => (n: AgentNode) => map[n.agent.id] ?? "idle";
+
+it("keeps a project only while it has active work, an awaiting agent, or a working subagent", () => {
+  const idle = agent("idle", "idle", { updatedAt: new Date(NOW).toISOString() });
+  expect(projectHasActiveWork([])).toBe(false);
+  expect(projectHasActiveWork([idle, agent("archived", "running", { archivedAt: idle.updatedAt })])).toBe(false);
+  expect(projectHasActiveWork([idle, agent("working", "running")])).toBe(true);
+  expect(projectHasActiveWork([idle, agent("waiting", "idle", { pendingPermissions: [{}] })])).toBe(true);
+  expect(projectHasActiveWork([idle, agent("child", "running", { subagent: true, parentAgentId: idle.id })])).toBe(true);
+});
 
 describe("tree keep-alive and folding", () => {
   const tree = node("root", "idle", [

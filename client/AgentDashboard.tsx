@@ -14,7 +14,7 @@ import {
   View,
 } from "react-native";
 import { withAlpha } from "../shared/color";
-import { buildAgentForest, isHidden, titleParts, type AgentNode } from "../shared/agent-tree";
+import { buildAgentForest, isHidden, titleParts, type AgentNode, type DashboardAgent } from "../shared/agent-tree";
 import { clip, displayTitle, isLive, isPlaceholderTitle, towerActivity, towerCounts, towerForest, trackActive, type ActivityHistory, type TowerNode } from "../shared/tower";
 import {
   DEFAULT_DENSITY,
@@ -1433,6 +1433,32 @@ export function useDashboardData(hostId: string) {
     queryKey: ["dashboard", "agents", hostId],
     queryFn: () => collectPages((cursor) => paseo.agents.list({ page: { limit: 100, cursor } })),
   });
+  const parentAgents = useMemo(() => (agents.data ?? []).flatMap(({ agent }) =>
+    agent.workspaceId && !isHidden(agent) ? [agent] : [],
+  ), [agents.data]);
+  const ids = useMemo(() => parentAgents.map(({ id }) => id).sort(), [parentAgents]);
+  const subagents = useQuery({
+    queryKey: ["dashboard", "subagents", hostId, ids],
+    enabled: ids.length > 0,
+    staleTime: 60_000,
+    queryFn: async () => {
+      const discovered: ProviderSubagent[] = [];
+      for (let start = 0; start < ids.length; start += 12) {
+        const results = await Promise.allSettled(ids.slice(start, start + 12).map(async (id) => {
+          const page = await paseo.agents.ref(id).timeline.refetch({ direction: "tail", limit: 200 });
+          return subagentsFromTimeline(id, page.entries);
+        }));
+        for (const result of results) {
+          if (result.status === "fulfilled") discovered.push(...result.value);
+        }
+      }
+      return discovered;
+    },
+  });
+  const dashboardAgents = useMemo(() => [
+    ...parentAgents,
+    ...subagentAgents(mergeSubagents(subagents.data ?? [], live), parentAgents),
+  ], [parentAgents, subagents.data, live]);
   const [now, setNow] = useState(Date.now);
   const [history, setHistory] = useState<ActivityHistory>(() => new Map());
   useEffect(() => {
@@ -1480,44 +1506,24 @@ export function useDashboardData(hostId: string) {
       ),
     [providers.data],
   );
-  return { paseo, agents, workspaces, projects, live, flow, glow, packet, defaultEfforts, icons, activityOf, routing, hostId };
+  return { agents, dashboardAgents, workspaces, projects, flow, glow, packet, defaultEfforts, icons, activityOf, routing, hostId };
 }
 
 type DashboardData = ReturnType<typeof useDashboardData>;
 
-export function AgentDashboardView({ data, workspaceIds, colors, compact, open }: {
+export function AgentDashboardView({ data, agents, workspaceIds, colors, compact, open }: {
   data: DashboardData;
+  agents: DashboardAgent[];
   workspaceIds: string[];
   colors: Colors;
   compact: boolean;
   open?: (id: string) => void;
 }) {
-  const { paseo, agents, live, flow, glow, packet, defaultEfforts, icons, activityOf, routing } = data;
+  const { flow, glow, packet, defaultEfforts, icons, activityOf, routing } = data;
   const { t } = useTranslation(messages);
-  const parentAgents = useMemo(() => {
-    const scope = new Set(workspaceIds);
-    return (agents.data ?? []).flatMap(({ agent }) =>
-      scope.has(agent.workspaceId ?? "") && !isHidden(agent) ? [agent] : [],
-    );
-  }, [agents.data, workspaceIds]);
-  const ids = useMemo(() => parentAgents.map(({ id }) => id), [parentAgents]);
-  const subagents = useQuery({
-    queryKey: ["dashboard", "subagents", data.hostId, ids],
-    enabled: ids.length > 0,
-    staleTime: 60_000,
-    queryFn: async () => {
-      const results = await Promise.allSettled(ids.map(async (id) => {
-        const page = await paseo.agents.ref(id).timeline.refetch({ direction: "tail", limit: 200 });
-        return subagentsFromTimeline(id, page.entries);
-      }));
-      return results.flatMap((result) => result.status === "fulfilled" ? result.value : []);
-    },
-  });
-  const fullForest = useMemo(() => {
-    const merged = mergeSubagents(subagents.data ?? [], live);
-    // Native archived sessions were excluded above. Preserve same-role idle siblings so Active can fold them.
-    return buildAgentForest([...parentAgents, ...subagentAgents(merged, parentAgents)], workspaceIds, { showClosed: true, defaultEfforts });
-  }, [parentAgents, subagents.data, live, workspaceIds, defaultEfforts]);
+  // Closed sessions are excluded by the dashboard query. Preserve idle siblings for the fold control.
+  const fullForest = useMemo(() => buildAgentForest(agents, workspaceIds, { showClosed: true, defaultEfforts }),
+    [agents, workspaceIds, defaultEfforts]);
   const [expandedIdle, setExpandedIdle] = useState<ReadonlySet<string>>(() => new Set());
   const forest = useMemo(() => towerForest(fullForest, "active", activityOf, expandedIdle), [fullForest, activityOf, expandedIdle]);
   const counts = towerCounts([fullForest], activityOf);

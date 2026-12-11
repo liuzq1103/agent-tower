@@ -11,7 +11,7 @@ Fork of `gyuha/paseo-agent-team` (MIT) developed locally as an independent Paseo
 - [x] M4 Area B quota panel + linking
 - [x] M5 Archive + end-to-end + history review
 
-**Current checkpoint:** AgentTower is now a single Active screen for per-project routing and orchestration. The M0–M5 notes below record the earlier multi-page implementation. Its former page registrations and management RPCs have been removed.
+**Current checkpoint:** The single AgentTower screen shows subscription quota and the projects with active work. The M0–M5 notes below record the earlier multi-page implementation.
 
 **First step on resume:** Run `npm run typecheck` and `npm test`. The live routing smoke test is `tests/tower-live.e2e.test.ts` and its environment variables are documented in README. Inspect the desktop layout when a Paseo GUI connection becomes available.
 
@@ -67,3 +67,4 @@ Fork of `gyuha/paseo-agent-team` (MIT) developed locally as an independent Paseo
 - M5 verification: 514 default tests passed. The two live smoke tests checked zero gateway connections with the integration off, native usage with an unreachable integration, live sanitized quota and full-ID matches with the integration on, restoration of host settings and archive idempotence with non-null token counts. The local Magpie service and its settings were left alone. The desktop UI could not be inspected because the Windows computer-use pipe was unavailable.
 - 2026-12-11 scope correction: AgentTower now has one Active route from both sidebar and Command Center. It groups native Paseo sessions by project, shows active trees and configured models, and optionally overlays exact Magpie route matches. The installed client package exposes exactly one screen. Team management, quotas and archive UI and RPCs are no longer registered. The runtime ID remains `agent-tower` to reuse the existing installation and host preferences.
 - Scope correction verification: TypeScript, local reload and 519 tests passed, including the installed client catalog, both routing modes and rejection of the retired RPCs. The Windows desktop inspection was blocked by the unavailable computer-use pipe.
+- Dashboard refinement: Only projects with a working or awaiting agent or subagent are shown. The subscription strip reads Paseo usage sources and supplements them with optional loopback Magpie subscription and plan windows. Quota cards distinguish sources, hide full account identities and mark readings past their reset time. The presentation was informed by the quota handling in the local iPhone Token Widget project.

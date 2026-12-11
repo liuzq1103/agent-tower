@@ -112,6 +112,10 @@ export function towerCounts(forests: readonly AgentForest[], activityOf: (node: 
   return counts;
 }
 
+export function projectHasActiveWork(agents: readonly DashboardAgent[]): boolean {
+  return agents.some((agent) => !isHidden(agent) && agentActivity(agent) !== "idle");
+}
+
 // ---------- titles ----------
 
 export type TitleSource = "native" | "prompt" | "children" | "placeholder";

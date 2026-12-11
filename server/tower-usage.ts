@@ -2,7 +2,7 @@ import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { createHmac, randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { TowerSettings } from "../shared/tower-settings";
-import type { LinkedSession, TowerQuota, TowerUsage } from "../shared/tower-usage";
+import type { LinkedSession, TowerQuota, TowerSubscriptions, TowerUsage } from "../shared/tower-usage";
 
 type Paseo = PluginHandlerContext["paseo"];
 type NativeUsage = Awaited<ReturnType<Paseo["providers"]["listUsage"]>>;
@@ -28,13 +28,28 @@ const remainingPercent = (remaining: number | null | undefined, used: number | n
   const usedPct = pct(used);
   return pct(remaining) ?? (usedPct === null ? null : 100 - usedPct);
 };
+const aliasKey = randomBytes(32);
+const fingerprint = (...parts: unknown[]) => createHmac("sha256", aliasKey).update(JSON.stringify(parts)).digest("hex").slice(0, 10);
+
+function providerLabel(text: string | null | undefined) {
+  // UsageSource names may embed a private account after a middle dot or in parentheses.
+  return label(text?.split(/[·(]/, 1)[0]);
+}
+
+function quotaWindowLabel(name: string | null | undefined) {
+  const safe = label(name) ?? "";
+  if (/^5\s*(?:h|hours?|小时)$/i.test(safe)) return "5h";
+  if (/^(?:7\s*(?:d|days?|天)|weekly|每周)$/i.test(safe)) return "7d";
+  if (/^(?:24\s*(?:h|hours?|小时)|daily|每日)$/i.test(safe)) return "24h";
+  return safe;
+}
 
 export function nativeAdapter(providers: Pick<Paseo["providers"], "listUsage">): DataSourceAdapter<TowerUsage["native"]> {
   return {
     async read() {
       try {
         const data = await providers.listUsage();
-        const quotas = data.providers.flatMap((provider, i) => normalizeNative(provider, i, data.fetchedAt) ?? []);
+        const quotas = data.providers.map((provider, i) => normalizeNative(provider, i, data.fetchedAt));
         return { status: quotas.length ? "available" : "unavailable", quotas };
       } catch {
         return { status: "error", quotas: [] };
@@ -43,19 +58,19 @@ export function nativeAdapter(providers: Pick<Paseo["providers"], "listUsage">):
   };
 }
 
-function normalizeNative(provider: NativeUsage["providers"][number], index: number, fetchedAt: string): TowerQuota | null {
+function normalizeNative(provider: NativeUsage["providers"][number], index: number, fetchedAt: string): TowerQuota {
   const id = identifier(provider.providerId);
-  if (!id) return null;
+  const account = /[·(]/.test(provider.displayName) || provider.displayName.includes("@");
   return {
     id: `native-${index}`,
-    provider: id,
-    label: label(provider.displayName) ?? id,
+    provider: id ?? "paseo",
+    label: providerLabel(provider.displayName) ?? id ?? "Paseo",
     plan: label(provider.planLabel),
-    account: null,
+    account: account ? `account-${fingerprint(provider.providerId, provider.displayName)}` : null,
     status: provider.status,
     fetchedAt: time(provider.fetchedAt ?? fetchedAt),
     windows: provider.windows.map((window) => ({
-      label: label(window.label) ?? "",
+      label: quotaWindowLabel(window.label),
       remainingPct: remainingPercent(window.remainingPct, window.usedPct),
       resetsAt: time(window.resetsAt),
       runsOutAt: time(window.runsOutAt),
@@ -73,6 +88,7 @@ const optionalNumber = z.number().nullish();
 const optionalText = z.string().nullish();
 const quotaEntry = z.object({
   provider: z.string(),
+  kind: optionalText,
   name: optionalText,
   plan: optionalText,
   user: optionalText,
@@ -80,8 +96,8 @@ const quotaEntry = z.object({
   error: optionalText,
   windows: z.array(z.object({
     name: optionalText,
-    used: optionalNumber,
-    remaining: optionalNumber,
+    used: z.union([z.number(), z.string()]).nullish(),
+    remaining: z.union([z.number(), z.string()]).nullish(),
     resetsAt: optionalText,
     unlimited: z.boolean().optional(),
   })).nullish(),
@@ -101,7 +117,6 @@ type MagpieSession = z.output<typeof sessionEntry>;
 const envelope = z.object({ data: z.array(z.unknown()) });
 const usageEnvelope = z.object({ sessions: z.array(z.unknown()), sessionCount: optionalNumber });
 const hello = z.object({ name: z.string().regex(/^magpie$/i), version: z.string().min(1) });
-const aliasKey = randomBytes(32);
 
 function readRows<T extends z.ZodType>(rows: unknown[], schema: T): z.output<T>[] {
   return rows.flatMap((row) => {
@@ -110,25 +125,30 @@ function readRows<T extends z.ZodType>(rows: unknown[], schema: T): z.output<T>[
   });
 }
 
-function magpieQuotas(data: unknown): TowerQuota[] {
+function quotaNumber(value: number | string | null | undefined): number | null {
+  if (typeof value === "string" && /^\d+(?:\.\d+)?%?$/.test(value.trim())) return Number(value.trim().replace(/%$/, ""));
+  return typeof value === "number" ? value : null;
+}
+
+function magpieQuotas(data: unknown, subscriptionsOnly = false): TowerQuota[] {
   const rows = readRows(envelope.parse(data).data, quotaEntry);
   return rows.flatMap((entry, index): TowerQuota[] => {
+    if (subscriptionsOnly && entry.kind && !["subscription", "plan"].includes(entry.kind)) return [];
     const provider = identifier(entry.provider);
     if (!provider) return [];
-    const accountKey = JSON.stringify([provider, entry.user ?? null]);
-    const account = `account-${createHmac("sha256", aliasKey).update(accountKey).digest("hex").slice(0, 10)}`;
+    const account = entry.user ? `account-${fingerprint(provider, entry.user)}` : null;
     const balance = entry.balance;
     return [{
       id: `magpie-${index}`,
       provider,
-      label: label(entry.name) ?? provider,
+      label: providerLabel(entry.name) ?? provider,
       plan: label(entry.plan),
       account,
       status: entry.error ? "error" : (entry.windows?.length || balance) ? "available" : "unavailable",
       fetchedAt: time(entry.readAt),
       windows: (entry.windows ?? []).map((window) => ({
-        label: label(window.name) ?? "",
-        remainingPct: remainingPercent(window.remaining, window.used),
+        label: quotaWindowLabel(window.name),
+        remainingPct: remainingPercent(quotaNumber(window.remaining), quotaNumber(window.used)),
         resetsAt: time(window.resetsAt),
         runsOutAt: null,
         unlimited: window.unlimited === true,
@@ -152,9 +172,9 @@ function magpieModels(data: unknown): MagpieSource["models"] {
 const noMagpie = (status: "off" | "offline"): MagpieSource => ({ status, quotas: [], models: [], rawSessions: [], sessionCount: null });
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
-export function magpieAdapter(port: number, fetcher: typeof fetch = fetch, includeQuotas = true): DataSourceAdapter<MagpieSource> {
+function magpieJson(port: number, fetcher: typeof fetch) {
   const origin = new URL(`http://127.0.0.1:${port}`);
-  const readJson = async (path: string): Promise<unknown> => {
+  return async (path: string): Promise<unknown> => {
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), 3_000);
     try {
@@ -190,6 +210,34 @@ export function magpieAdapter(port: number, fetcher: typeof fetch = fetch, inclu
       abort.abort();
     }
   };
+}
+
+export function createSubscriptionReader(fetcher: typeof fetch = fetch) {
+  let cache: { port: number; until: number; data: Promise<TowerSubscriptions["magpie"]> } | undefined;
+  const readGateway = async (port: number): Promise<TowerSubscriptions["magpie"]> => {
+    try {
+      const quotas = magpieQuotas(await magpieJson(port, fetcher)("/v1/magpie/quotas?kept=1"), true);
+      return { status: quotas.length ? "available" : "unavailable", quotas };
+    } catch {
+      return { status: "error", quotas: [] };
+    }
+  };
+  return async (paseo: Paseo, settings: TowerSettings): Promise<TowerSubscriptions> => {
+    const native = nativeAdapter(paseo.providers).read();
+    if (!settings.magpieEnabled) {
+      cache = undefined;
+      return { native: await native, magpie: { status: "off", quotas: [] } };
+    }
+    if (!cache || cache.port !== settings.magpiePort || cache.until <= Date.now()) {
+      cache = { port: settings.magpiePort, until: Date.now() + 60_000, data: readGateway(settings.magpiePort) };
+    }
+    const [providerUsage, magpie] = await Promise.all([native, cache.data]);
+    return { native: providerUsage, magpie };
+  };
+}
+
+export function magpieAdapter(port: number, fetcher: typeof fetch = fetch, includeQuotas = true): DataSourceAdapter<MagpieSource> {
+  const readJson = magpieJson(port, fetcher);
   return {
     async read() {
       try {
@@ -198,7 +246,7 @@ export function magpieAdapter(port: number, fetcher: typeof fetch = fetch, inclu
         return noMagpie("offline");
       }
       const [quotas, models, usage] = await Promise.allSettled([
-        includeQuotas ? readJson("/v1/magpie/quotas?kept=1").then(magpieQuotas) : Promise.resolve([]),
+        includeQuotas ? readJson("/v1/magpie/quotas?kept=1").then((data) => magpieQuotas(data)) : Promise.resolve([]),
         readJson("/v1/models").then(magpieModels),
         readJson("/v1/magpie/usage").then((data) => {
           const parsed = usageEnvelope.parse(data);

@@ -27,6 +27,18 @@ const quotaSchema = z.object({
   windows: z.array(windowSchema),
   balances: z.array(balanceSchema),
 });
+const quotaSourceSchema = z.object({ status, quotas: z.array(quotaSchema) });
+
+export const towerSubscriptionsRpc = defineRpc({
+  name: "tower.subscriptions.read",
+  input: z.object({}),
+  output: z.object({
+    native: quotaSourceSchema,
+    magpie: quotaSourceSchema.extend({ status: z.enum(["off", "available", "unavailable", "error"]) }),
+  }),
+});
+
+export type TowerSubscriptions = z.output<typeof towerSubscriptionsRpc.output>;
 
 const sessionSchema = z.object({
   agentId: z.string(),
@@ -42,7 +54,7 @@ export const towerUsageRpc = defineRpc({
   name: "tower.usage.read",
   input: z.object({}),
   output: z.object({
-    native: z.object({ status, quotas: z.array(quotaSchema) }),
+    native: quotaSourceSchema,
     magpie: z.object({
       status: z.enum(["off", "offline", "partial", "ready"]),
       quotas: z.array(quotaSchema),

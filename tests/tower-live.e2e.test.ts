@@ -5,6 +5,7 @@ import { createServer, type AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { towerSettings } from "../shared/tower-settings";
 import { towerRoutingRpc } from "../shared/tower-routing";
+import { towerSubscriptionsRpc } from "../shared/tower-usage";
 
 // Run only against a local daemon with AgentTower installed.
 const url = process.env.TOWER_E2E_URL;
@@ -37,7 +38,7 @@ describe.skipIf(!url)("installed AgentTower", () => {
     expect(plugin?.clientBundle).not.toMatch(/\.add(?:WorkspacePanel|SettingsScreen)\(|"tower-team"/);
   });
 
-  it("avoids gateway connections by default, reads opt-in routing, and restores host settings", async () => {
+  it("reads subscription quotas and routing in both modes and restores host settings", async () => {
     const original = settings.read.output.parse(await invoke(settings.read.name));
     if (original.status !== "ready") throw new Error("Agent Tower settings must be valid");
     const values = towerSettings.schema.parse(original.values);
@@ -59,16 +60,28 @@ describe.skipIf(!url)("installed AgentTower", () => {
       const port = (probe.address() as AddressInfo).port;
       await save({ ...values, magpieEnabled: false, magpiePort: port });
       expect(await readRouting()).toEqual({ status: "off", groups: [], matchedAgentIds: [] });
+      const native = towerSubscriptionsRpc.output.parse(await invoke(towerSubscriptionsRpc.name));
+      expect(native.native.status).toBe("available");
+      expect(native.magpie).toEqual({ status: "off", quotas: [] });
       expect(connections).toBe(0);
 
       await save({ ...values, magpieEnabled: true, magpiePort: port });
       expect(await readRouting()).toEqual({ status: "offline", groups: [], matchedAgentIds: [] });
+      const fallback = towerSubscriptionsRpc.output.parse(await invoke(towerSubscriptionsRpc.name));
+      expect(fallback.native.status).toBe("available");
+      expect(fallback.magpie.status).toBe("error");
       expect(connections).toBeGreaterThan(0);
 
       await save({ ...values, magpieEnabled: true, magpiePort: Number(process.env.TOWER_E2E_MAGPIE_PORT ?? 3425) });
       const enabled = await readRouting();
       expect(enabled.status).toBe("ready");
       expect(new Set(enabled.matchedAgentIds).size).toBe(enabled.matchedAgentIds.length);
+      const rawQuotas = await invoke(towerSubscriptionsRpc.name);
+      const subscriptions = towerSubscriptionsRpc.output.parse(rawQuotas);
+      expect(rawQuotas).toEqual(subscriptions);
+      expect(subscriptions.magpie.status).toBe("available");
+      expect(subscriptions.magpie.quotas.some((quota) => quota.windows.length > 0)).toBe(true);
+      expect(subscriptions.magpie.quotas.every(({ account }) => account === null || /^account-[a-f0-9]{10}$/.test(account))).toBe(true);
     } finally {
       try {
         if (wrote) await save(values);
