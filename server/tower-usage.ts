@@ -3,6 +3,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { TowerSettings } from "../shared/tower-settings";
 import type { LinkedSession, TowerQuota, TowerSubscriptions, TowerUsage } from "../shared/tower-usage";
+import { mergeSubscriptionQuotas } from "./subscription-merge";
 
 type Paseo = PluginHandlerContext["paseo"];
 type NativeUsage = Awaited<ReturnType<Paseo["providers"]["listUsage"]>>;
@@ -30,6 +31,8 @@ const remainingPercent = (remaining: number | null | undefined, used: number | n
 };
 const aliasKey = randomBytes(32);
 const fingerprint = (...parts: unknown[]) => createHmac("sha256", aliasKey).update(JSON.stringify(parts)).digest("hex").slice(0, 10);
+const accountAlias = (value: string) => `account-${fingerprint(value.trim().toLowerCase())}`;
+const emailIn = (value: string) => value.match(/[a-z0-9._+%-]+@[a-z0-9.-]+\.[a-z]{2,}/i)?.[0];
 
 function providerLabel(text: string | null | undefined) {
   // UsageSource names may embed a private account after a middle dot or in parentheses.
@@ -38,7 +41,7 @@ function providerLabel(text: string | null | undefined) {
 
 function quotaWindowLabel(name: string | null | undefined) {
   const safe = label(name) ?? "";
-  if (/^5\s*(?:h|hours?|小时)$/i.test(safe)) return "5h";
+  if (/^5[-\s]*(?:h|hours?|小时)$/i.test(safe)) return "5h";
   if (/^(?:7\s*(?:d|days?|天)|weekly|每周)$/i.test(safe)) return "7d";
   if (/^(?:24\s*(?:h|hours?|小时)|daily|每日)$/i.test(safe)) return "24h";
   return safe;
@@ -60,13 +63,14 @@ export function nativeAdapter(providers: Pick<Paseo["providers"], "listUsage">):
 
 function normalizeNative(provider: NativeUsage["providers"][number], index: number, fetchedAt: string): TowerQuota {
   const id = identifier(provider.providerId);
+  const email = emailIn(provider.displayName);
   const account = /[·(]/.test(provider.displayName) || provider.displayName.includes("@");
   return {
     id: `native-${index}`,
     provider: id ?? "paseo",
     label: providerLabel(provider.displayName) ?? id ?? "Paseo",
     plan: label(provider.planLabel),
-    account: account ? `account-${fingerprint(provider.providerId, provider.displayName)}` : null,
+    account: email ? accountAlias(email) : account ? `account-${fingerprint(provider.providerId, provider.displayName)}` : null,
     status: provider.status,
     fetchedAt: time(provider.fetchedAt ?? fetchedAt),
     windows: provider.windows.map((window) => ({
@@ -136,7 +140,7 @@ function magpieQuotas(data: unknown, subscriptionsOnly = false): TowerQuota[] {
     if (subscriptionsOnly && entry.kind && !["subscription", "plan"].includes(entry.kind)) return [];
     const provider = identifier(entry.provider);
     if (!provider) return [];
-    const account = entry.user ? `account-${fingerprint(provider, entry.user)}` : null;
+    const account = entry.user ? accountAlias(entry.user) : null;
     const balance = entry.balance;
     return [{
       id: `magpie-${index}`,
@@ -172,7 +176,7 @@ function magpieModels(data: unknown): MagpieSource["models"] {
 const noMagpie = (status: "off" | "offline"): MagpieSource => ({ status, quotas: [], models: [], rawSessions: [], sessionCount: null });
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
-function magpieJson(port: number, fetcher: typeof fetch) {
+export function magpieJson(port: number, fetcher: typeof fetch) {
   const origin = new URL(`http://127.0.0.1:${port}`);
   return async (path: string): Promise<unknown> => {
     const abort = new AbortController();
@@ -232,7 +236,8 @@ export function createSubscriptionReader(fetcher: typeof fetch = fetch) {
       cache = { port: settings.magpiePort, until: Date.now() + 60_000, data: readGateway(settings.magpiePort) };
     }
     const [providerUsage, magpie] = await Promise.all([native, cache.data]);
-    return { native: providerUsage, magpie };
+    const merged = mergeSubscriptionQuotas(providerUsage.quotas, magpie.quotas);
+    return { native: { ...providerUsage, quotas: merged.native }, magpie: { ...magpie, quotas: merged.magpie } };
   };
 }
 

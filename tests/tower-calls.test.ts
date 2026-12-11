@@ -1,0 +1,55 @@
+import { describe, expect, it } from "vitest";
+import { correlateTrace } from "../server/tower-calls";
+import type { DashboardAgent } from "../shared/agent-tree";
+import { callsForAgent, projectColumns } from "../shared/tower-calls";
+
+const at = "2026-12-11T02:00:00Z";
+const now = Date.parse(at);
+const agent = { id: "agent-1", persistence: { sessionId: "actual-session", provider: "claude" } };
+const route = (values: Record<string, unknown> = {}) => ({
+  id: 1, seq: 1, time: at, session: "actual-session", provider: "codex", model: "group/example",
+  order: [{ id: "key-secret", provider: "zhipu", name: "private@example.com" }],
+  tries: [{ id: "key-secret", model: "glm-5.4", effort: "high" }],
+  done: false, contentAt: now, estTok: 2200, folder: "sensitive-folder", ...values,
+});
+
+describe("live gateway call correlation", () => {
+  it("shows the active destination and estimate only for an exact, unique session", () => {
+    const result = correlateTrace({ routes: [route(), route({ id: 2, session: "actual" })] }, [agent]);
+    expect(result).toMatchObject([{
+      id: "1", agentId: "agent-1", provider: "zhipu", model: "glm-5.4", requestedModel: "group/example", effort: "high",
+      state: "answering", estimatedOutput: 2200, tokens: null,
+    }]);
+    expect(JSON.stringify(result)).not.toMatch(/key-secret|sensitive-folder|private@example\.com|actual-session/);
+    expect(correlateTrace({ routes: [route()] }, [agent, { ...agent, id: "agent-2" }])).toEqual([]);
+  });
+
+  it("preserves the request key across updates and shows measured counts on completion", () => {
+    const request = correlateTrace({ routes: [route({ contentAt: 0, estTok: 0 })] }, [agent])[0]!;
+    const complete = correlateTrace({ routes: [route({
+      seq: 9, done: true, status: 200, ms: 900, served: "glm-5.4", tokens: 4200, out: 300,
+    })] }, [agent])[0]!;
+    expect(request.state).toBe("requesting");
+    expect(complete).toMatchObject({
+      id: request.id, state: "completed", completedAt: now + 900, model: "glm-5.4", tokens: 4200,
+      outputTokens: 300, estimatedOutput: null,
+    });
+    expect(correlateTrace({ routes: [route({ done: true, status: 503 })] }, [agent])[0]?.state).toBe("failed");
+  });
+
+  it("keeps overlapping live requests and a recently completed call visible briefly", () => {
+    const calls = correlateTrace({ routes: [route(), route({ id: 2, done: true, status: 200, ms: 900 })] }, [agent]);
+    const idle: DashboardAgent = { id: agent.id, provider: "claude", labels: {}, createdAt: at, status: "idle" };
+    expect(callsForAgent(calls, idle, now + 1_000).map(({ id }) => id)).toEqual(["1", "2"]);
+    expect(callsForAgent(calls, idle, now + 20_000).map(({ id }) => id)).toEqual(["1"]);
+  });
+});
+
+it("lays out as many project columns as fit, capped at three", () => {
+  expect(projectColumns(1, 1700)).toBe(1);
+  expect(projectColumns(2, 1000)).toBe(2);
+  expect(projectColumns(3, 1100)).toBe(2);
+  expect(projectColumns(3, 1600)).toBe(3);
+  expect(projectColumns(9, 1600)).toBe(3);
+  expect(projectColumns(4, 700)).toBe(1);
+});

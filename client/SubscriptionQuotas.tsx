@@ -28,7 +28,7 @@ function QuotaCard({ quota, source, colors, compact }: {
           <Text style={{ color: colors.foreground, fontSize: 14, fontWeight: "700" }} numberOfLines={2}>{quota.label}</Text>
           {caption ? <Text style={muted} numberOfLines={2}>{caption}</Text> : null}
         </View>
-        <Text style={muted}>{source}</Text>
+        <Text style={muted}>{quota.sources?.join(" + ") ?? source}</Text>
       </View>
       {quota.status !== "available" ? <Text style={muted}>{t("tower.usageUnavailable")}</Text> : null}
       {quota.windows.map((entry, index) => {
@@ -42,7 +42,9 @@ function QuotaCard({ quota, source, colors, compact }: {
         return (
           <View key={index} style={{ gap: 4 }}>
             <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: 4 }}>
-              <Text style={{ color: colors.foreground, fontSize: 12 }}>{entry.label || t("tower.quotaTitle")}</Text>
+              <Text style={{ color: colors.foreground, fontSize: 12 }}>
+                {entry.label || t("tower.quotaTitle")}{quota.sources && quota.sources.length > 1 && entry.source ? ` · ${entry.source}` : ""}
+              </Text>
               <Text style={{ color: tone, fontSize: 12, fontWeight: "700", fontVariant: ["tabular-nums"] }}>{value}</Text>
             </View>
             {remaining !== null && !entry.unlimited ? (

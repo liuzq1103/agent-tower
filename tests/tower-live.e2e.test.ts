@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { towerSettings } from "../shared/tower-settings";
 import { towerRoutingRpc } from "../shared/tower-routing";
 import { towerSubscriptionsRpc } from "../shared/tower-usage";
+import { towerCallsRpc } from "../shared/tower-calls";
 
 // Run only against a local daemon with AgentTower installed.
 const url = process.env.TOWER_E2E_URL;
@@ -63,6 +64,7 @@ describe.skipIf(!url)("installed AgentTower", () => {
       const native = towerSubscriptionsRpc.output.parse(await invoke(towerSubscriptionsRpc.name));
       expect(native.native.status).toBe("available");
       expect(native.magpie).toEqual({ status: "off", quotas: [] });
+      expect(towerCallsRpc.output.parse(await invoke(towerCallsRpc.name))).toEqual({ status: "off", calls: [] });
       expect(connections).toBe(0);
 
       await save({ ...values, magpieEnabled: true, magpiePort: port });
@@ -70,6 +72,7 @@ describe.skipIf(!url)("installed AgentTower", () => {
       const fallback = towerSubscriptionsRpc.output.parse(await invoke(towerSubscriptionsRpc.name));
       expect(fallback.native.status).toBe("available");
       expect(fallback.magpie.status).toBe("error");
+      expect(towerCallsRpc.output.parse(await invoke(towerCallsRpc.name))).toEqual({ status: "unavailable", calls: [] });
       expect(connections).toBeGreaterThan(0);
 
       await save({ ...values, magpieEnabled: true, magpiePort: Number(process.env.TOWER_E2E_MAGPIE_PORT ?? 3425) });
@@ -80,8 +83,15 @@ describe.skipIf(!url)("installed AgentTower", () => {
       const subscriptions = towerSubscriptionsRpc.output.parse(rawQuotas);
       expect(rawQuotas).toEqual(subscriptions);
       expect(subscriptions.magpie.status).toBe("available");
-      expect(subscriptions.magpie.quotas.some((quota) => quota.windows.length > 0)).toBe(true);
+      expect([
+        ...subscriptions.magpie.quotas,
+        ...subscriptions.native.quotas.filter((quota) => quota.sources?.includes("Magpie")),
+      ].some((quota) => quota.windows.length > 0)).toBe(true);
       expect(subscriptions.magpie.quotas.every(({ account }) => account === null || /^account-[a-f0-9]{10}$/.test(account))).toBe(true);
+      const rawCalls = await invoke(towerCallsRpc.name);
+      const calls = towerCallsRpc.output.parse(rawCalls);
+      expect(rawCalls).toEqual(calls);
+      expect(calls.status).toBe("available");
     } finally {
       try {
         if (wrote) await save(values);

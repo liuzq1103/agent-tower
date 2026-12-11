@@ -10,6 +10,7 @@ const windowSchema = z.object({
   resetsAt: timestamp,
   runsOutAt: timestamp,
   unlimited: z.boolean(),
+  source: z.enum(["Paseo", "Magpie"]).optional(),
 });
 const balanceSchema = z.object({
   label: z.string(),
@@ -26,6 +27,7 @@ const quotaSchema = z.object({
   fetchedAt: timestamp,
   windows: z.array(windowSchema),
   balances: z.array(balanceSchema),
+  sources: z.array(z.enum(["Paseo", "Magpie"])).optional(),
 });
 const quotaSourceSchema = z.object({ status, quotas: z.array(quotaSchema) });
 

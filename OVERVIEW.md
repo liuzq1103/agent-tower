@@ -2,9 +2,9 @@
 
 AgentTower provides a single read-only Active screen for monitoring agent routing and orchestration in Paseo.
 
-- Projects with working or awaiting sessions are listed separately. Active branches retain their ancestors, and idle siblings can be expanded.
-- Subscription cards show the data source, remaining percentage and reset time. Sources registered with Paseo appear by default. The optional Magpie feed adds subscriptions and plan windows.
-- Cards show the configured provider and model. Selecting a card opens the corresponding Paseo session.
-- The optional Magpie switch enables local route matching. AgentTower reports a Magpie route when it can uniquely match a full session ID. The gateway aggregates do not provide actual per-request model or fallback decisions.
+- Active projects are arranged in up to three columns. Each project shows active agents and their routes. The orchestration tree opens inside the card.
+- Subscription cards show the source, remaining percentage and reset time. Matching accounts or unambiguous subscription windows are merged. The freshest usable reading wins per window.
+- The optional Magpie switch adds live gateway calls matched by full session ID. AgentTower shows the request state, the serving model where known, and measured or estimated tokens. A return animation marks observed completions.
+- Opening a reply preview reads a short assistant excerpt from the corresponding Paseo session.
 
 The plugin uses Paseo project, workspace, agent, timeline and subscription data. With Magpie enabled, it reads fixed endpoints from the configured loopback port on the Paseo host. Magpie is off by default.

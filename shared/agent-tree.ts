@@ -11,6 +11,7 @@ export interface DashboardAgent {
   model?: string | null;
   title?: string | null;
   status: string;
+  activeTurn?: { turnId: string; startedAt: string | null } | null;
   currentModeId?: string | null;
   thinkingOptionId?: string | null;
   effectiveThinkingOptionId?: string | null;
