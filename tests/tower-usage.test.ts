@@ -168,6 +168,37 @@ it("shows short account names from Paseo and Magpie and masks them on request", 
   expect(fetcher.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(["/v1/magpie/quotas"]);
 });
 
+it("merges the MiniMax four-hour reading into the general interval only in auto mode", async () => {
+  const reset = "2030-01-01T16:00:00.000Z";
+  const listUsage = async () => ({ fetchedAt: timestamp, providers: [{
+    providerId: "minimax", displayName: "MiniMax", status: "available",
+    windows: ["general · Interval", "general · Weekly", "video · Interval", "video · Weekly"]
+      .map((label, index) => ({ id: String(index), label, remainingPct: index ? 100 : 8, resetsAt: reset })),
+  }] });
+  const paseo = { providers: { listUsage } } as unknown as Paseo;
+  const read = createSubscriptionReader(gateway({
+    "/v1/magpie/quotas?kept=1": { data: [{
+      provider: "minimax-cn", name: "MiniMax", kind: "plan", readAt: "2026-01-01T12:01:00Z",
+      windows: [{ name: "4 hours", remaining: 0, resetsAt: "2030-01-02T00:00:00+08:00" }],
+    }] },
+  }));
+  const settings = { ...defaultTowerSettings, magpieEnabled: true };
+  const both = await read(paseo, { ...settings, quotaSource: "both" });
+  expect(both.native.quotas[0]?.windows).toHaveLength(4);
+  expect(both.magpie.quotas).toHaveLength(1);
+  const merged = await read(paseo, settings);
+  expect(merged.magpie.quotas).toEqual([]);
+  expect(merged.native.quotas).toMatchObject([{
+    layoutId: both.native.quotas[0]?.layoutId,
+    windows: [
+      { label: "4h", remainingPct: 0, source: "Magpie" },
+      { label: "general · Weekly", remainingPct: 100 },
+      { label: "video · Interval", remainingPct: 100 },
+      { label: "video · Weekly", remainingPct: 100 },
+    ],
+  }]);
+});
+
 it("uses the product name and keeps the card identifier across visibility changes", async () => {
   const paseo = { providers: { listUsage: async () => ({ fetchedAt: timestamp, providers: [{
     providerId: "better-paseo-antigravity", displayName: "Better Paseo Antigravity", status: "available", windows: [],

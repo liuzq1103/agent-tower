@@ -50,7 +50,8 @@ function providerLabel(text: string | null | undefined) {
 
 function quotaWindowLabel(name: string | null | undefined) {
   const safe = label(name) ?? "";
-  if (/^5[-\s]*(?:h|hours?|小时)$/i.test(safe)) return "5h";
+  const hours = /^([45])[-\s]*(?:h|hours?|小时)$/i.exec(safe);
+  if (hours) return `${hours[1]}h`;
   if (/^(?:7\s*(?:d|days?|天)|weekly|每周)$/i.test(safe)) return "7d";
   if (/^(?:24\s*(?:h|hours?|小时)|daily|每日)$/i.test(safe)) return "24h";
   return safe;

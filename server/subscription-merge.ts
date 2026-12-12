@@ -13,11 +13,25 @@ const family = (quota: TowerQuota) => {
 };
 const time = (value: string | null) => Date.parse(value ?? "") || 0;
 
-function period(window: Window) {
+function period(window: Window, interval = "5h") {
   const parts = window.label.toLowerCase().split("·").map((part) => part.trim());
   const tail = parts.at(-1);
   const scope = parts.slice(0, -1).filter((part) => !["general", "default", "primary"].includes(part));
-  return [...scope, tail === "interval" ? "5h" : tail === "weekly" ? "7d" : tail].join("·");
+  return [...scope, tail === "interval" ? interval : tail === "weekly" ? "7d" : tail].join("·");
+}
+
+function sameReset(left: Window, right: Window) {
+  const first = time(left.resetsAt);
+  const second = time(right.resetsAt);
+  return first > 0 && second > 0 && Math.abs(first - second) <= 60_000;
+}
+
+function windowMatch(left: Window, right: Window, miniMax: boolean) {
+  const key = period(left);
+  if (!key) return 0;
+  const aligned = sameReset(left, right);
+  if (key === period(right)) return aligned ? 3 : 1;
+  return miniMax && aligned && period(left, "4h") === period(right, "4h") ? 2 : 0;
 }
 
 function matchStrength(native: TowerQuota, magpie: TowerQuota) {
@@ -26,12 +40,11 @@ function matchStrength(native: TowerQuota, magpie: TowerQuota) {
   const planB = magpie.plan?.trim().toLowerCase();
   if (planA && planB && planA !== planB) return 0;
   if (native.account && magpie.account) return native.account === magpie.account ? 2 : 0;
-  const anonymousMiniMax = !native.account && !magpie.account && family(native) === "minimax";
+  const miniMax = family(native) === "minimax";
+  const anonymousMiniMax = !native.account && !magpie.account && miniMax;
   // Anonymous reports need corroborating window data. A shared vendor name alone is insufficient.
   return native.windows.some((left) => magpie.windows.some((right) =>
-    period(left) !== "" && period(left) === period(right)
-      && time(left.resetsAt) > 0 && time(right.resetsAt) > 0
-      && Math.abs(time(left.resetsAt) - time(right.resetsAt)) <= 60_000
+    windowMatch(left, right, miniMax) >= 2
       && left.remainingPct != null && right.remainingPct != null
       && (anonymousMiniMax || Math.abs(left.remainingPct - right.remainingPct) <= 1),
   )) ? 1 : 0;
@@ -46,13 +59,18 @@ function mergePair(native: TowerQuota, magpie: TowerQuota, now: number): TowerQu
   const windows = native.windows.map((window) => ({ ...window, source: sourceNative } as Window));
   const balances = [...native.balances];
   const newer = time(magpie.fetchedAt) > time(native.fetchedAt);
+  const miniMax = family(native) === "minimax";
+  const availableWindows = new Set(native.windows.keys());
+  const availableBalances = new Set(native.balances.keys());
   let magpieUsed = false;
   let nativeBalances = balances.length;
   for (const balance of magpie.balances) {
-    const index = native.balances.findIndex((entry) => entry.unit.toLowerCase() === balance.unit.toLowerCase()
+    const index = native.balances.findIndex((entry, position) => availableBalances.has(position)
+      && entry.unit.toLowerCase() === balance.unit.toLowerCase()
       && entry.label.toLowerCase() === balance.label.toLowerCase());
     if (index < 0) balances.push(balance);
     else {
+      availableBalances.delete(index);
       const previous = balances[index]!;
       if (balance.remaining === null || magpie.status !== "available"
         || (previous.remaining !== null && native.status === "available" && !newer)) continue;
@@ -62,8 +80,9 @@ function mergePair(native: TowerQuota, magpie: TowerQuota, now: number): TowerQu
     magpieUsed = true;
   }
   for (const candidate of magpie.windows) {
-    const key = period(candidate);
-    const index = key ? windows.findIndex((window) => period(window) === key) : -1;
+    const index = uniqueBest(availableWindows, (position) =>
+      windowMatch(native.windows[position]!, candidate, miniMax)) ?? -1;
+    availableWindows.delete(index);
     const previous = windows[index];
     const better = !previous || (usable(magpie, candidate, now) !== usable(native, previous, now)
       ? usable(magpie, candidate, now) : newer);
@@ -88,7 +107,7 @@ function mergePair(native: TowerQuota, magpie: TowerQuota, now: number): TowerQu
   };
 }
 
-function uniqueBest<T>(items: readonly T[], score: (item: T) => number): T | undefined {
+function uniqueBest<T>(items: Iterable<T>, score: (item: T) => number): T | undefined {
   let match: T | undefined;
   let strength = 0;
   for (const item of items) {

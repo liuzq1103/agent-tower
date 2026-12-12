@@ -1,6 +1,6 @@
 {
   "name": "@liuzq1103/agent-tower",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "license": "MIT",
   "description": "Monitor subscription quotas, active agents and model routes by project in a read-only Paseo dashboard.",
   "repository": {

@@ -22,6 +22,31 @@ describe("subscription quota deduplication", () => {
     expect(mergeSubscriptionQuotas([native], [{ ...gateway, windows: [window("5h", 58, "2026-12-11T08:00:00Z")] }], now).magpie).toHaveLength(1);
   });
 
+  it("requires a unique MiniMax interval with the same scope and reset for a 4h reading", () => {
+    const card = quota({ provider: "minimax", label: "MiniMax", account: null, windows: [window("4h", 0)] });
+    const native = { ...card, windows: [window("general · Interval", 0)] };
+    for (const different of [
+      { ...native, windows: [window("video · Interval", 0)] },
+      { ...native, windows: [window("general · Interval", 0, "2026-12-11T08:00:00Z")] },
+      { ...native, windows: [window("5h", 0)] },
+      { ...native, plan: "Pro" },
+    ]) {
+      expect(mergeSubscriptionQuotas([different], [card], now).magpie).toEqual([card]);
+    }
+    expect(mergeSubscriptionQuotas([native, native], [card], now).magpie).toEqual([card]);
+    expect(mergeSubscriptionQuotas([{ ...native, account: "one" }], [{ ...card, account: "two" }], now).magpie).toHaveLength(1);
+  });
+
+  it("pairs repeated periods by reset without overwriting other gateway windows", () => {
+    const later = "2026-12-11T08:00:00Z";
+    const native = quota({ windows: [window("5h", 80), window("5h", 70, later)] });
+    const gateway = quota({ fetchedAt: "2026-12-11T01:59:00Z", windows: [
+      window("5h", 65, later), window("5h", 75), window("7d", 50), window("7d", 40, later),
+    ] });
+    expect(mergeSubscriptionQuotas([native], [gateway], now).native[0]?.windows.map(entry => entry.remainingPct))
+      .toEqual([75, 65, 50, 40]);
+  });
+
   it("keeps aliases on the right account after reorder, filtering and source refresh", () => {
     const cards = ["one", "two", "three"].map((layoutId, index) => ({ source: "Paseo", quota: quota({ id: `native-${index}`, layoutId }) }));
     const original = arrangeQuotas(cards, []);
@@ -38,6 +63,14 @@ describe("subscription quota deduplication", () => {
       expect(merged.native[0]).toMatchObject({ balances: [credits], sources: ["Paseo", "Magpie"] });
       expect(merged.magpie).toEqual([]);
     }
+  });
+  it("keeps separate balances with repeated labels and reports both contributing sources", () => {
+    const credits = (remaining: number) => ({ label: "", unit: "credits", remaining });
+    const native = quota({ windows: [], balances: [credits(10), credits(20), credits(30)] });
+    const gateway = quota({ windows: [], fetchedAt: "2026-12-11T01:59:00Z", balances: [credits(0), credits(15)] });
+    expect(mergeSubscriptionQuotas([native], [gateway], now).native[0]).toMatchObject({
+      balances: [credits(0), credits(15), credits(30)], sources: ["Paseo", "Magpie"],
+    });
   });
   it("keeps the fresher healthy window for the same account and retains additional windows", () => {
     const native = quota();

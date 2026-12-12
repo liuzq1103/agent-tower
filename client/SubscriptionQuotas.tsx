@@ -76,7 +76,7 @@ function QuotaCard({ quota, source, showAccountNames, colors, width, language }:
   language: TowerSettings["language"];
 }) {
   const { t } = useTowerTranslation();
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(true);
   const formatTime = (value: string) => new Date(value).toLocaleString(language === "auto" ? undefined : language, {
     month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
   });
