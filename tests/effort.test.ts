@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { restartOrchestrator } from "../server/team";
+import { restartOrchestrator } from "./legacy-team";
 import { findOrchestrator, type OrchestratorCandidate } from "../shared/cleanup";
 import { orchestratorPrompt, teamChangedMessage } from "../shared/prompt";
 import { plannerPrompt, teamEditPrompt } from "../shared/proposal";

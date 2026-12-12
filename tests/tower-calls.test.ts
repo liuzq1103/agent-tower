@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { correlateTrace } from "../server/tower-calls";
 import type { DashboardAgent } from "../shared/agent-tree";
-import { callsForAgent, orchestrationGroups, projectColumns } from "../shared/tower-calls";
+import { activeRows, callsForAgent, orchestrationGroups, projectColumns } from "../shared/tower-calls";
 
 const at = "2026-12-11T02:00:00Z";
 const now = Date.parse(at);
@@ -25,6 +25,8 @@ describe("live gateway call correlation", () => {
   });
 
   it("preserves the request key across updates and shows measured counts on completion", () => {
+    const updates = [route({ seq: 2, done: true, status: 200, ms: 100 }), route()];
+    expect(correlateTrace({ routes: updates }, [agent])).toMatchObject([{ state: "completed" }]);
     const request = correlateTrace({ routes: [route({ contentAt: 0, estTok: 0 })] }, [agent])[0]!;
     const complete = correlateTrace({ routes: [route({
       seq: 9, done: true, status: 200, ms: 900, served: "glm-5.4", tokens: 4200, out: 300,
@@ -40,8 +42,23 @@ describe("live gateway call correlation", () => {
   it("keeps overlapping live requests and a recently completed call visible briefly", () => {
     const calls = correlateTrace({ routes: [route(), route({ id: 2, done: true, status: 200, ms: 900 })] }, [agent]);
     const idle: DashboardAgent = { id: agent.id, provider: "claude", labels: {}, createdAt: at, status: "idle" };
-    expect(callsForAgent(calls, idle, now + 1_000).map(({ id }) => id)).toEqual(["1", "2"]);
-    expect(callsForAgent(calls, idle, now + 20_000).map(({ id }) => id)).toEqual(["1"]);
+    const running = { ...idle, status: "running" };
+    expect(callsForAgent(calls, running, now + 1_000).map(({ id }) => id)).toEqual(["1", "2"]);
+    expect(callsForAgent(calls, running, now + 20_000).map(({ id }) => id)).toEqual(["1"]);
+    expect(callsForAgent(calls, idle, now + 1_000).map(({ id }) => id)).toEqual(["2"]);
+    expect(callsForAgent(calls, idle, now + 20_000)).toEqual([]);
+  });
+
+  it("hides a stopped project with an errored delegate and stale trace, but keeps real permission waits", () => {
+    const root: DashboardAgent = { id: "root", provider: "claude", labels: {}, createdAt: at, status: "idle" };
+    const child = { ...root, id: agent.id, parentAgentId: root.id, status: "error", requiresAttention: true, attentionReason: "error" };
+    const trace = new Map([[child.id, correlateTrace({ routes: [route(), route({ id: 2, done: true, status: 200, ms: 30 })] }, [agent])]]);
+    expect(activeRows([root, child], trace, now + 100)).toEqual([]);
+    expect(activeRows([root, { ...child, status: "idle" }], trace, now + 100)).toEqual([]);
+    expect(activeRows([root, { ...child, status: "idle", attentionReason: "permission" }], trace, now + 100))
+      .toMatchObject([{ parent: root, calls: [] }]);
+    const retry = { ...child, status: "running", activeTurn: { turnId: "new", startedAt: new Date(now + 4000).toISOString() } };
+    expect(activeRows([root, retry], trace, now + 4100)).toMatchObject([{ agent: retry, calls: [] }]);
   });
 });
 

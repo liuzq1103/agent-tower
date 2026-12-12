@@ -29,24 +29,23 @@ export function subagentsFromTimeline(parentAgentId: string, entries: readonly u
 }
 
 /** Applies a provider sub-agent event without mutating the previous snapshot. */
-export function applySubagentUpdate(current: Record<string, ProviderSubagent>, payload: unknown): Record<string, ProviderSubagent> {
+export function applySubagentUpdate(current: Record<string, ProviderSubagent | null>, payload: unknown): Record<string, ProviderSubagent | null> {
   const value = record(payload);
   if (value?.kind === "upsert") {
     const agent = record(value.subagent);
     if (!agent || typeof agent.id !== "string" || typeof agent.parentAgentId !== "string" || typeof agent.createdAt !== "string" || typeof agent.updatedAt !== "string" || !["running", "completed", "failed", "canceled"].includes(String(agent.status))) return current;
     const next: ProviderSubagent = { id: agent.id, parentAgentId: agent.parentAgentId, parentSubagentId: nullableText(agent.parentSubagentId), title: nullableText(agent.title), description: nullableText(agent.description), status: statusOf(agent.status), createdAt: agent.createdAt, updatedAt: agent.updatedAt };
+    const previous = current[keyOf(next)];
+    if (previous && Date.parse(previous.updatedAt) > Date.parse(next.updatedAt)) return current;
     return { ...current, [keyOf(next)]: next };
   }
   if (typeof value?.parentAgentId !== "string" || typeof value.subagentId !== "string") return current;
   const key = `${value.parentAgentId}:${value.subagentId}`;
-  if (value.kind === "remove") {
-    if (!Object.hasOwn(current, key)) return current;
-    const next = { ...current };
-    delete next[key];
-    return next;
-  }
+  if (value.kind === "remove") return { ...current, [key]: null };
   if (value.kind === "timeline" && typeof value.timestamp === "string") {
     const previous = current[key];
+    if (previous === null) return current;
+    if (previous && Date.parse(previous.updatedAt) >= Date.parse(value.timestamp)) return current;
     const agent: ProviderSubagent = previous ?? { id: value.subagentId, parentAgentId: value.parentAgentId, parentSubagentId: null, title: null, description: null, status: "running", createdAt: value.timestamp, updatedAt: value.timestamp };
     return { ...current, [key]: { ...agent, status: "running", updatedAt: value.timestamp } };
   }
@@ -54,8 +53,9 @@ export function applySubagentUpdate(current: Record<string, ProviderSubagent>, p
 }
 
 /** Live status takes precedence over the tool-call fallback. */
-export function mergeSubagents(bootstrap: ProviderSubagent[], live: Record<string, ProviderSubagent>): ProviderSubagent[] {
-  return Object.values({ ...Object.fromEntries(bootstrap.map((agent) => [keyOf(agent), agent])), ...live });
+export function mergeSubagents(bootstrap: ProviderSubagent[], live: Record<string, ProviderSubagent | null>): ProviderSubagent[] {
+  return Object.values({ ...Object.fromEntries(bootstrap.map((agent) => [keyOf(agent), agent])), ...live })
+    .filter((agent): agent is ProviderSubagent => agent !== null);
 }
 
 /** Adapts provider sessions to dashboard children of their Paseo agent. */
@@ -63,7 +63,7 @@ export function subagentAgents(subagents: readonly ProviderSubagent[], parents: 
   const byId = new Map(parents.map((agent) => [agent.id, agent]));
   return subagents.flatMap((agent): DashboardAgent[] => {
     const parent = byId.get(agent.parentAgentId);
-    if (!parent) return [];
+    if (!parent || parent.status === "error" || (parent.status !== "running" && parent.attentionReason === "error")) return [];
     return [{ id: dashboardId(agent.parentAgentId, agent.id), parentAgentId: agent.parentSubagentId ? dashboardId(agent.parentAgentId, agent.parentSubagentId) : agent.parentAgentId, provider: parent.provider, model: parent.model, workspaceId: parent.workspaceId, title: agent.description ?? agent.title ?? agent.id, status: agent.status === "running" ? "running" : "idle", archivedAt: agent.status === "running" ? null : agent.updatedAt, labels: {}, createdAt: agent.createdAt, updatedAt: agent.updatedAt, subagent: true, subagentType: agent.title }];
   });
 }

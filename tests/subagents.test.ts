@@ -54,10 +54,18 @@ describe("applySubagentUpdate", () => {
     expect(Object.keys(next)).toEqual(["a1:s1", "a2:s1"]);
   });
 
-  it("removes a sub-agent, and returns the same object when the key is missing", () => {
+  it("prevents a removed sub-agent from resurfacing through the timeline snapshot", () => {
     const current = keyed(sub());
-    expect(applySubagentUpdate(current, { kind: "remove", parentAgentId: "a1", subagentId: "s1" })).toEqual({});
-    expect(applySubagentUpdate(current, { kind: "remove", parentAgentId: "a1", subagentId: "nope" })).toBe(current);
+    const removed = applySubagentUpdate(current, { kind: "remove", parentAgentId: "a1", subagentId: "s1" });
+    expect(mergeSubagents([sub()], removed)).toEqual([]);
+    expect(mergeSubagents([], applySubagentUpdate(removed, { kind: "upsert", subagent: sub() }))).toEqual([sub()]);
+  });
+
+  it("ignores late events and stale children of failed agents", () => {
+    const done = keyed(sub({ status: "failed", updatedAt: T1 }));
+    expect(applySubagentUpdate(done, { kind: "timeline", parentAgentId: "a1", subagentId: "s1", timestamp: T0 })).toBe(done);
+    expect(applySubagentUpdate(done, { kind: "upsert", subagent: sub() })).toBe(done);
+    expect(subagentAgents([sub()], [parent("a1", { status: "error" })])).toEqual([]);
   });
 
   it("sets a known sub-agent to running on a timeline event and bumps updatedAt", () => {

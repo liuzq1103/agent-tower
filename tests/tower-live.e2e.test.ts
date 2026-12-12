@@ -7,7 +7,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { towerSettings } from "../shared/tower-settings";
 import { towerRoutingRpc } from "../shared/tower-routing";
 import { towerSubscriptionsRpc } from "../shared/tower-usage";
-import { towerCallsRpc } from "../shared/tower-calls";
+import { activeRows, towerCallsRpc } from "../shared/tower-calls";
+import { arrangeQuotas, saveQuotaLayout } from "../shared/quota-layout";
+import { collectPages } from "../shared/tower-pages";
 
 // Run only against a local daemon with AgentTower installed.
 const url = process.env.TOWER_E2E_URL;
@@ -36,9 +38,18 @@ describe.skipIf(!url)("installed AgentTower", () => {
     const plugin = catalog.find(({ id }) => id === "agent-tower");
     expect(installed.find(({ id }) => id === "agent-tower")?.name).toBe("AgentTower");
     expect(plugin?.clientBundle).toContain("tower-active");
+    expect(plugin?.clientBundle).toContain("tower.editCards");
     expect(plugin?.clientBundle.match(/\.addScreen\(/g)).toHaveLength(1);
     expect(plugin?.clientBundle.match(/\.addSettingsScreen\(/g)).toHaveLength(1);
     expect(plugin?.clientBundle).not.toMatch(/\.addWorkspacePanel\(|"tower-team"/);
+  });
+
+  it("excludes stopped errors from real daemon snapshots", async () => {
+    const entries = await collectPages((cursor) => client.fetchAgents({ page: { limit: 100, cursor } }));
+    const rows = activeRows(entries.map(({ agent }) => agent), new Map(), Date.now());
+    expect(rows.filter(({ agent }) => agent.status === "error").length).toBe(0);
+    expect(rows.filter(({ agent }) => agent.status !== "running" && !agent.pendingPermissions?.length
+      && agent.attentionReason !== "permission").length).toBe(0);
   });
 
   it("reads subscription quotas and routing in both modes and restores host settings", async () => {
@@ -118,6 +129,15 @@ describe.skipIf(!url)("installed AgentTower", () => {
       expect(external.native.quotas).toEqual([]);
       expect(external.magpie.status).toBe("off");
       expect(external.external.quotas).toMatchObject([{ accountName: "fixture-user", windows: [{ remainingPct: 42 }] }]);
+      const cards = arrangeQuotas(external.external.quotas.map((quota) => ({ source: "External", quota })), []);
+      const quotaLayout = saveQuotaLayout([], [{ ...cards[0]!, name: "Example" }]);
+      await save({ ...defaults, magpieEnabled: false, quotaSource: "external", showAccountNames: false,
+        externalQuotaFeed: `http://127.0.0.1:${port}/quotas`, quotaLayout, quotaLayoutSeed: external.layoutSeed });
+      const saved = settings.read.output.parse(await invoke(settings.read.name));
+      expect(saved.status === "ready" && towerSettings.schema.parse(saved.values).quotaLayout).toEqual(quotaLayout);
+      const hidden = towerSubscriptionsRpc.output.parse(await invoke(towerSubscriptionsRpc.name));
+      expect(hidden.external.quotas[0]?.accountName).toBeUndefined();
+      expect(hidden.external.quotas[0]?.layoutId).toBe(external.external.quotas[0]?.layoutId);
     } finally {
       try {
         if (wrote) await save(values);

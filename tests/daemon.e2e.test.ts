@@ -7,7 +7,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { applyTeam, cancelProposal, deleteTeam, pendingProposal, projectTeamsList, proposeTeam, readTeam, teamProposal } from "../server/team";
+import { applyTeam, cancelProposal, deleteTeam, pendingProposal, projectTeamsList, proposeTeam, readTeam, teamProposal } from "./legacy-team";
 import { workspaceLabel } from "../shared/apply-plan";
 import { CLAUDE_LOCAL_SETTINGS, needsRunPermission, PASEO_RUN_RULE } from "../shared/permissions";
 import { TeamSchema, type Team } from "../shared/team";

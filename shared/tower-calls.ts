@@ -1,6 +1,6 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
-import { agentActivity, parentOf, type DashboardAgent } from "./agent-tree";
+import { agentActivity, isHidden, parentOf, type DashboardAgent } from "./agent-tree";
 
 const callSchema = z.object({
   id: z.string(),
@@ -33,14 +33,26 @@ export const isInFlight = (call: TowerCall) => call.state === "requesting" || ca
 const RETURN_WINDOW_MS = 8_000;
 
 export function callsForAgent(calls: readonly TowerCall[], agent: DashboardAgent, now: number): TowerCall[] {
-  const running = calls.filter(isInFlight);
-  const last = calls.find((call) => !isInFlight(call));
-  if (!last) return running;
-  const endsAt = last.completedAt ?? last.startedAt;
+  if (isHidden(agent) || agent.status === "error") return [];
+  const activity = agentActivity(agent);
+  if (activity === "awaiting" || (activity === "idle" && agent.attentionReason === "error")) return [];
   const turn = Date.parse(agent.activeTurn?.startedAt ?? "");
-  const fresh = endsAt <= now + 2_000 && now - endsAt < RETURN_WINDOW_MS;
-  if (fresh || (!running.length && agentActivity(agent) === "working" && Number.isFinite(turn) && endsAt >= turn)) return [...running, last];
-  return running;
+  return calls.filter((call) => {
+    if (Number.isFinite(turn) && call.startedAt < turn - 2_000) return false;
+    if (isInFlight(call)) return activity === "working";
+    if (activity === "idle" && call.state !== "completed") return false;
+    const endsAt = call.completedAt ?? call.startedAt;
+    return endsAt <= now + 2_000 && now - endsAt < RETURN_WINDOW_MS;
+  });
+}
+
+export function activeRows(agents: readonly DashboardAgent[], byAgent: ReadonlyMap<string, TowerCall[]>, now: number) {
+  const index = new Map(agents.map((agent) => [agent.id, agent]));
+  return agents.flatMap((agent) => {
+    const calls = callsForAgent(byAgent.get(agent.id) ?? [], agent, now);
+    if (!calls.length && agentActivity(agent) === "idle") return [];
+    return [{ agent, parent: index.get(parentOf(agent) ?? ""), calls }];
+  });
 }
 
 export function projectColumns(projectCount: number, width: number): number {

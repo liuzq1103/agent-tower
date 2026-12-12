@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { reconnectTeam } from "../server/team";
+import { reconnectTeam } from "./legacy-team";
 import { teamReconnectRpc } from "../shared/rpc";
 import { parseTeam, serializeTeam, TEAM_FILE, type Team } from "../shared/team";
 import { TEAMS_DIR } from "../shared/team-files";

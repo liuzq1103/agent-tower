@@ -19,6 +19,7 @@ const balanceSchema = z.object({
 });
 const quotaSchema = z.object({
   id: z.string(),
+  layoutId: z.string().optional(),
   provider: z.string(),
   label: z.string(),
   plan: z.string().nullable(),
@@ -36,6 +37,7 @@ export const towerSubscriptionsRpc = defineRpc({
   name: "tower.subscriptions.read",
   input: z.object({}),
   output: z.object({
+    layoutSeed: z.string().optional(),
     native: quotaSourceSchema,
     magpie: quotaSourceSchema.extend({ status: z.enum(["off", "available", "unavailable", "error"]) }),
     external: quotaSourceSchema.extend({ status: z.enum(["off", "available", "unavailable", "error"]) }),

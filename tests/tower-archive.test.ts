@@ -1,6 +1,6 @@
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { describe, expect, it, vi } from "vitest";
-import { archiveAgent, archiveMetadata, listArchives } from "../server/tower-archive";
+import { archiveAgent, archiveMetadata, listArchives } from "./legacy-archive";
 import type { DashboardAgent } from "../shared/agent-tree";
 import { canEndAndArchive, towerArchiveRpc, towerArchivesRpc } from "../shared/tower-archive";
 

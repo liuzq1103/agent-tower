@@ -1,14 +1,14 @@
 import type { PluginScreenProps, PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { useRpc } from "@getpaseo/plugin/client";
-import { Loading, SidebarRow } from "@getpaseo/plugin/client/ui";
+import { Loading, ScrollView, SidebarRow } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
-import { Pressable, ScrollView, Switch, Text, View } from "react-native";
-import { agentActivity, parentOf, type DashboardAgent } from "../shared/agent-tree";
-import { callsForAgent, isInFlight, orchestrationGroups, projectColumns, towerCallsRpc, type TowerCall } from "../shared/tower-calls";
+import { Pressable, Switch, Text, View } from "react-native";
+import { agentActivity, type DashboardAgent } from "../shared/agent-tree";
+import { activeRows, isInFlight, orchestrationGroups, projectColumns, towerCallsRpc, type TowerCall } from "../shared/tower-calls";
 import { useDashboardData } from "./AgentDashboard";
 import { TowerLanguage, useTowerTranslation } from "./i18n";
-import { AgentActivityRow, agentLabel, FlowLine, useOrchestrationMotion } from "./ProjectActivity";
+import { AgentActivityRow, agentLabel, useOrchestrationMotion } from "./ProjectActivity";
 import { SubscriptionQuotas } from "./SubscriptionQuotas";
 
 export const TOWER_SCREEN_ID = "tower-active";
@@ -16,7 +16,8 @@ export const TOWER_SCREEN_ID = "tower-active";
 type ProjectSection = { name: string; agents: DashboardAgent[] };
 type ActivityRow = { agent: DashboardAgent; parent?: DashboardAgent; calls: TowerCall[] };
 
-function ProjectCard({ project, rows, width, colors, compact, showGateway, animate, open }: {
+function ProjectCard({ project, rows, width, colors, compact, showGateway, animate, open, hostId }: {
+  hostId: string;
   project: ProjectSection;
   rows: ActivityRow[];
   width?: number;
@@ -29,55 +30,57 @@ function ProjectCard({ project, rows, width, colors, compact, showGateway, anima
   const [showTree, setShowTree] = useState(true);
   const { t } = useTowerTranslation();
   const groups = useMemo(() => orchestrationGroups(rows, project.agents), [project.agents, rows]);
-  const wide = (width ?? 0) >= 730;
+  const wide = (width ?? 0) >= 800;
   const working = rows.filter(({ agent }) => agentActivity(agent) === "working").length;
   const awaiting = rows.filter(({ agent }) => agentActivity(agent) === "awaiting").length;
   return (
-    <View style={{ width: width ?? "100%", gap: 12, padding: compact ? 12 : 16,
-      borderWidth: 1, borderColor: colors.border, borderRadius: 12, backgroundColor: colors.surface1 }}>
+    <View style={{ width: width ?? "100%", gap: 10, padding: compact ? 12 : 16,
+      borderWidth: 1, borderColor: colors.border, borderRadius: 14, backgroundColor: colors.surface1 }}>
       <View style={{ flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
         <View style={{ flex: 1, gap: 5, minWidth: 0 }}>
-          <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 16, fontWeight: "700" }}>{project.name}</Text>
           <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
-            {working ? <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{t("tower.workingCount", { count: working })}</Text> : null}
+            <Text accessibilityRole="header" numberOfLines={2} style={{ color: colors.foreground, fontSize: 16, fontWeight: "700" }}>{project.name}</Text>
+            {working ? <Text style={{ color: colors.accent, fontWeight: "600", fontSize: 12 }}>{t("tower.workingCount", { count: working })}</Text> : null}
             {awaiting ? <Text style={{ color: colors.statusWarning, fontSize: 12 }}>{t("tower.awaitingCount", { count: awaiting })}</Text> : null}
             {!working && !awaiting ? <Text style={{ color: colors.statusSuccess, fontSize: 12 }}>{t("tower.recentlyReturned")}</Text> : null}
           </View>
         </View>
         <Pressable accessibilityRole="button" accessibilityState={{ expanded: showTree }} onPress={() => setShowTree((value) => !value)}
-          style={{ borderWidth: 1, borderRadius: 6, borderColor: colors.border, paddingHorizontal: 8, paddingVertical: 5 }}>
-          <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{t(showTree ? "tower.hideTree" : "tower.showTree")}</Text>
+          hitSlop={6} style={{ paddingHorizontal: 4, paddingVertical: 3 }}>
+          <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{t(showTree ? "tower.hideTree" : "tower.showTree")} {showTree ? "−" : "+"}</Text>
         </Pressable>
       </View>
       {showTree ? groups.map(({ leader, rows: members }) => {
         const delegates = members.some(({ agent }) => agent.id !== leader.id);
         const inProgress = members.some(({ agent, calls }) => agentActivity(agent) === "working" || calls.some(isInFlight));
         return (
-          <View key={leader.id} style={{ flexDirection: wide && delegates ? "row" : "column", alignItems: "stretch",
-            padding: 10, backgroundColor: colors.surface2, borderRadius: 9 }}>
+          <View key={leader.id} style={{ flexDirection: wide && delegates ? "row" : "column", alignItems: "stretch" }}>
             {delegates ? (
               <View style={{ flexDirection: wide ? "row" : "column", alignItems: wide ? "center" : "stretch",
-                width: wide ? "22%" : undefined }}>
-                <View style={{ flex: wide ? 1 : undefined, minWidth: 0, gap: 4, padding: 9, borderRadius: 8,
-                  backgroundColor: colors.surface0, borderColor: inProgress ? colors.accent : colors.border, borderWidth: 1 }}>
-                  <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{t("tower.flowParent")}</Text>
+                width: wide ? "24%" : undefined }}>
+                <View style={{ flex: wide ? 1 : undefined, minWidth: 0, gap: 4, padding: 11, borderRadius: 10,
+                  backgroundColor: colors.surface2 }}>
+                  <Text style={{ color: inProgress ? colors.accent : colors.foregroundMuted, fontSize: 11, fontWeight: "600" }}>{t("tower.flowParent")}</Text>
                   <Text style={{ color: colors.foreground, fontWeight: "700", fontSize: 13 }} numberOfLines={2}>{agentLabel(leader)}</Text>
                   {leader.model ? <Text style={{ color: colors.foregroundMuted, fontSize: 11 }} numberOfLines={1}>{leader.model}</Text> : null}
                 </View>
-                <FlowLine active={inProgress} animate={animate} colors={colors} branch vertical={!wide} />
+                {wide ? <View style={{ width: 16, height: 2, backgroundColor: colors.border }} /> : null}
               </View>
             ) : null}
-            <View style={{ flex: 1, minWidth: 0, gap: 7,
-              borderLeftWidth: delegates ? 2 : 0, marginLeft: delegates && !wide ? 8 : 0,
-              paddingLeft: delegates && !wide ? 7 : 0, borderColor: inProgress ? colors.accent : colors.border }}>
-              {members.map(({ agent, parent, calls }) => (
-                <View key={agent.id} style={{ flexDirection: delegates && wide ? "row" : "column", alignItems: delegates && wide ? "center" : "stretch" }}>
-                  {delegates && wide ? <FlowLine active={agentActivity(agent) === "working" || calls.some(isInFlight)}
-                    animate={animate} colors={colors} branch /> : null}
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <AgentActivityRow agent={agent} parent={parent?.id === leader.id ? undefined : parent}
+            <View style={{ flex: wide && delegates ? 1 : undefined, minWidth: 0, marginLeft: delegates && !wide ? 14 : 0 }}>
+              {members.map(({ agent, parent, calls }, index) => (
+                <View key={agent.id} style={{ flexDirection: "row", alignItems: "stretch" }}>
+                  {delegates ? <View style={{ width: 18 }}>
+                    {index || !wide ? <View style={{ position: "absolute", top: 0, bottom: "50%", width: 2, backgroundColor: colors.border }} /> : null}
+                    {index < members.length - 1 ? <View style={{ position: "absolute", top: "50%", bottom: 0, width: 2, backgroundColor: colors.border }} /> : null}
+                    <View style={{ position: "absolute", top: "50%", width: 18, height: 2, backgroundColor: colors.border }} />
+                    <View style={{ position: "absolute", top: "50%", marginTop: -2, left: -2, width: 6, height: 6, borderRadius: 3,
+                      backgroundColor: agentActivity(agent) === "working" ? colors.accent : colors.border }} />
+                  </View> : null}
+                  <View style={{ flex: 1, minWidth: 0, paddingTop: delegates && (!wide || index) ? 9 : 0 }}>
+                    <AgentActivityRow hostId={hostId} agent={agent} parent={parent?.id === leader.id ? undefined : parent}
                       shownCalls={calls} colors={colors} showGateway={showGateway} animate={animate}
-                      split={wide} open={open} />
+                      split={(width ?? 0) >= (delegates ? 960 : 760)} open={open} />
                   </View>
                 </View>
               ))}
@@ -153,13 +156,7 @@ function TowerScreenContent({ theme, host, layout, navigation, openSettings, dat
     return [...projects].sort(([, a], [, b]) => a.name.localeCompare(b.name));
   }, [data.projects.data, data.workspaces.data, data.dashboardAgents]);
   const visible = useMemo(() => sections.flatMap(([id, project]) => {
-    const agents = new Map(project.agents.map((agent) => [agent.id, agent]));
-    const rows = project.agents.flatMap((agent) => {
-      const calls = callsForAgent(byAgent.get(agent.id) ?? [], agent, now);
-      if (!calls.length && agentActivity(agent) === "idle") return [];
-      const parent = agents.get(parentOf(agent) ?? "");
-      return [{ agent, parent, calls }];
-    });
+    const rows = activeRows(project.agents, byAgent, now);
     return rows.length ? [{ id, project, rows }] : [];
   }), [sections, byAgent, now]);
   const gap = 14;
@@ -173,9 +170,15 @@ function TowerScreenContent({ theme, host, layout, navigation, openSettings, dat
   return (
     <ScrollView style={{ flex: 1, backgroundColor: colors.surface0 }} contentContainerStyle={{ padding: layout.compact ? 12 : 20, gap: 16 }}>
       <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
-        <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 20, fontWeight: "700" }}>AgentTower</Text>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <Text style={{ color: status === "offline" || status === "partial" ? colors.statusWarning : colors.foregroundMuted, fontSize: 12 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+          <View style={{ flexDirection: "row", alignItems: "flex-end", justifyContent: "center", paddingBottom: 8,
+            width: 32, height: 32, borderRadius: 9, backgroundColor: colors.accent, gap: 3 }}>
+            {[9, 18, 13].map((height) => <View key={height} style={{ height, width: 4, borderRadius: 2, backgroundColor: colors.accentForeground }} />)}
+          </View>
+          <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 21, fontWeight: "700" }}>AgentTower</Text>
+        </View>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 10, maxWidth: "100%" }}>
+          <Text style={{ flexShrink: 1, color: status === "offline" || status === "partial" ? colors.statusWarning : colors.foregroundMuted, fontSize: 12 }}>
             {t(routeLabel)}
           </Text>
           <Switch accessibilityLabel={t("tower.magpieEnabled")} value={config.magpieEnabled}
@@ -193,7 +196,11 @@ function TowerScreenContent({ theme, host, layout, navigation, openSettings, dat
       {settings.saveError || settings.status === "invalid" || settings.status === "error" ? (
         <Text accessibilityRole="alert" style={{ color: colors.statusDanger, fontSize: 12 }}>{t("tower.settingsError")}</Text>
       ) : null}
-      <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 15, fontWeight: "700" }}>{t("tower.activeProjects")}</Text>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 16, fontWeight: "700" }}>{t("tower.activeProjects")}</Text>
+        {!loading && !error ? <Text style={{ color: colors.foregroundMuted, backgroundColor: colors.surface2, borderRadius: 9,
+          paddingHorizontal: 7, paddingVertical: 2, fontSize: 12 }}>{visible.length}</Text> : null}
+      </View>
       {loading ? <Loading /> : null}
       {error ? <Text accessibilityRole="alert" style={{ color: colors.statusDanger }}>{t("dashboardError")}</Text> : null}
       {config.magpieEnabled && (trace.isError || trace.data?.status === "unavailable") ? (
@@ -203,7 +210,7 @@ function TowerScreenContent({ theme, host, layout, navigation, openSettings, dat
       <View onLayout={({ nativeEvent }) => setWidth(nativeEvent.layout.width)}
         style={{ alignSelf: "stretch", flexDirection: "row", flexWrap: "wrap", alignItems: "flex-start", gap }}>
         {!loading && !error ? visible.map(({ id, project, rows }) => (
-          <ProjectCard key={id} project={project} rows={rows} width={cardWidth} colors={colors}
+          <ProjectCard key={id} hostId={host.id} project={project} rows={rows} width={cardWidth} colors={colors}
             compact={layout.compact || columns > 1} showGateway={traceReady} animate={animate} open={open} />
         )) : null}
       </View>

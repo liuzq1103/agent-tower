@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { deleteTeam } from "../server/team";
+import { deleteTeam } from "./legacy-team";
 import { LABEL, PROPOSAL_FOR, teamAgentsToArchive } from "../shared/cleanup";
 import { sameTeamFiles, TEAMS_DIR } from "../shared/team-files";
 import { serializeTeam, TEAM_FILE, type Team } from "../shared/team";

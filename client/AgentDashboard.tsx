@@ -14,7 +14,7 @@ import {
   View,
 } from "react-native";
 import { withAlpha } from "../shared/color";
-import { buildAgentForest, isHidden, titleParts, type AgentNode, type DashboardAgent } from "../shared/agent-tree";
+import { agentActivity, buildAgentForest, isHidden, titleParts, type AgentNode, type DashboardAgent } from "../shared/agent-tree";
 import { clip, displayTitle, isLive, isPlaceholderTitle, towerActivity, towerCounts, towerForest, trackActive, type ActivityHistory, type TowerNode } from "../shared/tower";
 import {
   DEFAULT_DENSITY,
@@ -1282,7 +1282,7 @@ function AnimationAnchor({ value }: { value: Animated.Value }) {
 }
 
 /** Keeps the shared agent list fresh: agent events invalidate it at most once a second without cancelling a fetch in flight. */
-export function useAgentsRefresh() {
+export function useAgentsRefresh(hostId: string) {
   const paseo = usePaseo();
   const client = useQueryClient();
   useEffect(() => {
@@ -1292,7 +1292,7 @@ export function useAgentsRefresh() {
       timer = setTimeout(() => {
         timer = null;
         void client.invalidateQueries(
-          { queryKey: ["dashboard", "agents"] },
+          { queryKey: ["dashboard", "agents", hostId] },
           { cancelRefetch: false },
         );
       }, 1000);
@@ -1316,7 +1316,7 @@ export function useAgentsRefresh() {
       off();
       release?.();
     };
-  }, [paseo, client]);
+  }, [paseo, client, hostId]);
 }
 
 export function useDashboardData(hostId: string) {
@@ -1324,7 +1324,7 @@ export function useDashboardData(hostId: string) {
   const routing = useTowerRouting(hostId);
   const graceMinutes = routing.config.graceMinutes;
   const client = useQueryClient();
-  const [live, setLive] = useState<Record<string, ProviderSubagent>>({});
+  const [live, setLive] = useState<Record<string, ProviderSubagent | null>>({});
   useEffect(() => {
     const timers = new Set<ReturnType<typeof setTimeout>>();
     const coalesce = (fn: () => void) => {
@@ -1341,7 +1341,7 @@ export function useDashboardData(hostId: string) {
     };
     const invalidate = (key: string) =>
       void client.invalidateQueries(
-        { queryKey: ["dashboard", key] },
+        { queryKey: ["dashboard", key, hostId] },
         { cancelRefetch: false },
       );
     const refreshWorkspaces = coalesce(() => {
@@ -1381,20 +1381,22 @@ export function useDashboardData(hostId: string) {
       off.forEach((f) => f());
       releases.forEach((f) => f());
     };
-  }, [paseo, client]);
-  useAgentsRefresh();
+  }, [paseo, client, hostId]);
+  useAgentsRefresh(hostId);
   const agents = useQuery({
     queryKey: ["dashboard", "agents", hostId],
+    refetchInterval: 15_000,
     queryFn: () => collectPages((cursor) => paseo.agents.list({ page: { limit: 100, cursor } })),
   });
   const parentAgents = useMemo(() => (agents.data ?? []).flatMap(({ agent }) =>
     agent.workspaceId && !isHidden(agent) ? [agent] : [],
   ), [agents.data]);
-  const ids = useMemo(() => parentAgents.map(({ id }) => id).sort(), [parentAgents]);
+  const ids = useMemo(() => parentAgents.filter((agent) => agentActivity(agent) !== "idle").map(({ id }) => id).sort(), [parentAgents]);
   const subagents = useQuery({
     queryKey: ["dashboard", "subagents", hostId, ids],
     enabled: ids.length > 0,
-    staleTime: 60_000,
+    gcTime: 0,
+    refetchInterval: 30_000,
     queryFn: async () => {
       const discovered: ProviderSubagent[] = [];
       for (let start = 0; start < ids.length; start += 12) {

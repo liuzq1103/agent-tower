@@ -1,8 +1,8 @@
 {
   "name": "@liuzq1103/agent-tower",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "license": "MIT",
-  "description": "A read-only Paseo dashboard for active agent routing and orchestration by project.",
+  "description": "Monitor subscription quotas, active agents and model routes by project in a read-only Paseo dashboard.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/liuzq1103/agent-tower.git"
@@ -19,9 +19,22 @@
     "LICENSE",
     "index.client.tsx",
     "index.server.ts",
+    "images/active.png",
     "client/",
     "server/",
-    "shared/"
+    "shared/agent-tree.ts",
+    "shared/color.ts",
+    "shared/dashboard-density.ts",
+    "shared/messages.ts",
+    "shared/provider-icons.ts",
+    "shared/quota-layout.ts",
+    "shared/subagents.ts",
+    "shared/tower.ts",
+    "shared/tower-calls.ts",
+    "shared/tower-pages.ts",
+    "shared/tower-routing.ts",
+    "shared/tower-settings.ts",
+    "shared/tower-usage.ts"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",

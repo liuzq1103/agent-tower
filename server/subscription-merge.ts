@@ -22,17 +22,18 @@ function period(window: Window) {
 
 function matchStrength(native: TowerQuota, magpie: TowerQuota) {
   if (family(native) !== family(magpie)) return 0;
-  if (native.account && magpie.account) return native.account === magpie.account ? 2 : 0;
   const planA = native.plan?.trim().toLowerCase();
   const planB = magpie.plan?.trim().toLowerCase();
   if (planA && planB && planA !== planB) return 0;
+  if (native.account && magpie.account) return native.account === magpie.account ? 2 : 0;
+  const anonymousMiniMax = !native.account && !magpie.account && family(native) === "minimax";
   // Anonymous reports need corroborating window data. A shared vendor name alone is insufficient.
   return native.windows.some((left) => magpie.windows.some((right) =>
     period(left) !== "" && period(left) === period(right)
       && time(left.resetsAt) > 0 && time(right.resetsAt) > 0
       && Math.abs(time(left.resetsAt) - time(right.resetsAt)) <= 60_000
       && left.remainingPct != null && right.remainingPct != null
-      && Math.abs(left.remainingPct - right.remainingPct) <= 1,
+      && (anonymousMiniMax || Math.abs(left.remainingPct - right.remainingPct) <= 1),
   )) ? 1 : 0;
 }
 
@@ -43,13 +44,29 @@ function usable(card: TowerQuota, window: Window, now: number) {
 
 function mergePair(native: TowerQuota, magpie: TowerQuota, now: number): TowerQuota {
   const windows = native.windows.map((window) => ({ ...window, source: sourceNative } as Window));
+  const balances = [...native.balances];
+  const newer = time(magpie.fetchedAt) > time(native.fetchedAt);
   let magpieUsed = false;
+  let nativeBalances = balances.length;
+  for (const balance of magpie.balances) {
+    const index = native.balances.findIndex((entry) => entry.unit.toLowerCase() === balance.unit.toLowerCase()
+      && entry.label.toLowerCase() === balance.label.toLowerCase());
+    if (index < 0) balances.push(balance);
+    else {
+      const previous = balances[index]!;
+      if (balance.remaining === null || magpie.status !== "available"
+        || (previous.remaining !== null && native.status === "available" && !newer)) continue;
+      balances[index] = balance;
+      nativeBalances--;
+    }
+    magpieUsed = true;
+  }
   for (const candidate of magpie.windows) {
     const key = period(candidate);
     const index = key ? windows.findIndex((window) => period(window) === key) : -1;
     const previous = windows[index];
     const better = !previous || (usable(magpie, candidate, now) !== usable(native, previous, now)
-      ? usable(magpie, candidate, now) : time(magpie.fetchedAt) > time(native.fetchedAt));
+      ? usable(magpie, candidate, now) : newer);
     if (!better) continue;
     const value = { ...candidate, source: sourceGateway } as Window;
     if (index === -1) windows.push(value);
@@ -62,9 +79,10 @@ function mergePair(native: TowerQuota, magpie: TowerQuota, now: number): TowerQu
     account: native.account ?? magpie.account,
     accountName: native.accountName ?? magpie.accountName,
     status: native.status === "available" || magpie.status === "available" ? "available" : native.status,
-    fetchedAt: magpieUsed && time(magpie.fetchedAt) > time(native.fetchedAt) ? magpie.fetchedAt : native.fetchedAt,
+    fetchedAt: magpieUsed && newer ? magpie.fetchedAt : native.fetchedAt,
     windows,
-    sources: native.windows.length && windows.some(({ source }) => source === sourceNative)
+    balances,
+    sources: nativeBalances > 0 || windows.some(({ source }) => source === sourceNative)
       ? magpieUsed ? [sourceNative, sourceGateway] : [sourceNative]
       : magpieUsed ? [sourceGateway] : [sourceNative],
   };

@@ -1,4 +1,4 @@
-import { LABEL } from "./cleanup";
+export const LABEL = "workspace-agents";
 
 /** Label Paseo puts on an agent started by another agent; the snapshot has no parent field. */
 const PARENT_LABEL = "paseo.parent-agent-id";
@@ -92,9 +92,9 @@ function awaitsAnswer(agent: DashboardAgent): boolean {
   return (agent.pendingPermissions?.length ?? 0) > 0 || (agent.requiresAttention === true && agent.attentionReason === "permission");
 }
 
-/** Like the card badge, agents waiting on the user's answer or stopped on an error await the user even while running; other running agents are working. */
 export function agentActivity(agent: DashboardAgent): "working" | "awaiting" | "idle" {
-  if (awaitsAnswer(agent) || agent.status === "error" || (agent.requiresAttention && agent.attentionReason === "error")) return "awaiting";
+  if (isHidden(agent) || agent.status === "error") return "idle";
+  if (awaitsAnswer(agent)) return "awaiting";
   if (agent.status === "running") return "working";
   return "idle";
 }

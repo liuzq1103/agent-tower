@@ -896,13 +896,13 @@ describe("agentActivity", () => {
     expect(agentActivity(agent("a", { status: "running", requiresAttention: true, attentionReason: "permission" }))).toBe("awaiting");
   });
 
-  it("agentActivity is awaiting for status error", () => {
-    expect(agentActivity(agent("a", { status: "error" }))).toBe("awaiting");
+  it("treats stopped errors as inactive, even with stale permissions", () => {
+    expect(agentActivity(agent("a", { status: "error", pendingPermissions: [{}] }))).toBe("idle");
   });
 
-  it("agentActivity is awaiting when attention is requested because of an error", () => {
-    expect(agentActivity(agent("a", { requiresAttention: true, attentionReason: "error" }))).toBe("awaiting");
-    expect(agentActivity(agent("a", { status: "running", requiresAttention: true, attentionReason: "error" }))).toBe("awaiting");
+  it("does not mistake error attention for a permission request on stop or retry", () => {
+    expect(agentActivity(agent("a", { requiresAttention: true, attentionReason: "error" }))).toBe("idle");
+    expect(agentActivity(agent("a", { status: "running", requiresAttention: true, attentionReason: "error" }))).toBe("working");
   });
 
   it("agentActivity is idle for idle, closed and finished-attention agents", () => {
@@ -927,7 +927,7 @@ describe("agentActivity", () => {
       agent("sub-run", { status: "running", subagent: true }),
       agent("sub-idle", { subagent: true }),
     ];
-    expect(activityCounts(agents)).toEqual({ working: 2, awaiting: 2, idle: 2 });
+    expect(activityCounts(agents)).toEqual({ working: 2, awaiting: 1, idle: 3 });
     expect(activityCounts([])).toEqual({ working: 0, awaiting: 0, idle: 0 });
   });
 });

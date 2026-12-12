@@ -1,8 +1,8 @@
 import { planWorkspaces, workspaceLabel, type WorkspaceRef } from "./apply-plan";
 import type { Team } from "./team";
 
-/** Label key on the agents this plugin starts; the value is the agent's job. */
-export const LABEL = "workspace-agents";
+import { LABEL } from "./agent-tree";
+export { LABEL };
 
 /** Label key on a team planner naming the workspace or project its proposal is for, so a reopened screen can find it again. */
 export const PROPOSAL_FOR = "workspace-agents-proposal-for";

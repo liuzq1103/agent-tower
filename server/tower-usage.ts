@@ -30,6 +30,9 @@ const remainingPercent = (remaining: number | null | undefined, used: number | n
   return pct(remaining) ?? (usedPct === null ? null : 100 - usedPct);
 };
 const aliasKey = randomBytes(32);
+const sessionSeed = randomBytes(16).toString("hex");
+const layoutId = (seed: string, provider: string, account?: string | null) =>
+  createHmac("sha256", seed).update(JSON.stringify([provider, account?.trim().toLowerCase()])).digest("hex").slice(0, 24);
 const fingerprint = (...parts: unknown[]) => createHmac("sha256", aliasKey).update(JSON.stringify(parts)).digest("hex").slice(0, 10);
 const accountAlias = (value: string) => `account-${fingerprint(value.trim().toLowerCase())}`;
 const emailIn = (value: string) => value.match(/[a-z0-9._+%-]+@[a-z0-9.-]+\.[a-z]{2,}/i)?.[0];
@@ -41,7 +44,8 @@ function shortAccount(value: string | null | undefined) {
 
 function providerLabel(text: string | null | undefined) {
   // UsageSource names may embed a private account after a middle dot or in parentheses.
-  return label(text?.split(/[·(]/, 1)[0]);
+  const name = label(text?.split(/[·(]/, 1)[0]);
+  return name?.replace(/^Better (?:Paseo )?Antigravity$/i, "Antigravity") ?? null;
 }
 
 function quotaWindowLabel(name: string | null | undefined) {
@@ -52,12 +56,12 @@ function quotaWindowLabel(name: string | null | undefined) {
   return safe;
 }
 
-export function nativeAdapter(providers: Pick<Paseo["providers"], "listUsage">): DataSourceAdapter<TowerUsage["native"]> {
+export function nativeAdapter(providers: Pick<Paseo["providers"], "listUsage">, seed = sessionSeed): DataSourceAdapter<TowerUsage["native"]> {
   return {
     async read() {
       try {
         const data = await providers.listUsage();
-        const quotas = data.providers.map((provider, i) => normalizeNative(provider, i, data.fetchedAt));
+        const quotas = data.providers.map((provider, index) => normalizeNative(provider, index, data.fetchedAt, seed));
         return { status: quotas.length ? "available" : "unavailable", quotas };
       } catch {
         return { status: "error", quotas: [] };
@@ -66,7 +70,7 @@ export function nativeAdapter(providers: Pick<Paseo["providers"], "listUsage">):
   };
 }
 
-function normalizeNative(provider: NativeUsage["providers"][number], index: number, fetchedAt: string): TowerQuota {
+function normalizeNative(provider: NativeUsage["providers"][number], index: number, fetchedAt: string, seed: string): TowerQuota {
   const id = identifier(provider.providerId);
   const wrapped = /^([^()]+)\(([^()]+)\)\s*$/.exec(provider.displayName);
   const composite = wrapped?.[2].includes("·") ? wrapped[2] : provider.displayName;
@@ -77,6 +81,7 @@ function normalizeNative(provider: NativeUsage["providers"][number], index: numb
   const email = displayAccount ? emailIn(displayAccount) : null;
   return {
     id: `native-${index}`,
+    layoutId: layoutId(seed, provider.providerId, email ?? displayAccount),
     provider: id ?? "paseo",
     label: providerLabel(composite) ?? id ?? "Paseo",
     plan: label(provider.planLabel),
@@ -94,7 +99,7 @@ function normalizeNative(provider: NativeUsage["providers"][number], index: numb
     balances: (provider.balances ?? []).map((balance) => ({
       label: label(balance.label) ?? "",
       remaining: amount(balance.remaining),
-      unit: balance.unit,
+      unit: label(balance.unit) ?? "",
     })),
   };
 }
@@ -145,7 +150,7 @@ function quotaNumber(value: number | string | null | undefined): number | null {
   return typeof value === "number" ? value : null;
 }
 
-function magpieQuotas(data: unknown, subscriptionsOnly = false): TowerQuota[] {
+function magpieQuotas(data: unknown, subscriptionsOnly = false, seed = sessionSeed): TowerQuota[] {
   const rows = readRows(envelope.parse(data).data, quotaEntry);
   return rows.flatMap((entry, index): TowerQuota[] => {
     if (subscriptionsOnly && entry.kind && !["subscription", "plan"].includes(entry.kind)) return [];
@@ -155,6 +160,7 @@ function magpieQuotas(data: unknown, subscriptionsOnly = false): TowerQuota[] {
     const balance = entry.balance;
     return [{
       id: `magpie-${index}`,
+      layoutId: layoutId(seed, provider, entry.user),
       provider,
       label: providerLabel(entry.name) ?? provider,
       plan: label(entry.plan),
@@ -238,7 +244,7 @@ const asObject = (value: unknown) => {
 const optionalString = (value: unknown) => typeof value === "string" ? value : null;
 const numeric = (value: unknown) => typeof value === "string" || typeof value === "number" ? quotaNumber(value) : null;
 
-function normalizeExternalQuotaFeed(payload: unknown): TowerQuota[] {
+function normalizeExternalQuotaFeed(payload: unknown, seed: string): TowerQuota[] {
   const root = asObject(payload);
   const rows = Array.isArray(payload) ? payload : [root.data, root.subscriptions, root.providers].find(Array.isArray);
   if (!rows) throw new Error("Quota feed has no subscription list");
@@ -269,7 +275,7 @@ function normalizeExternalQuotaFeed(payload: unknown): TowerQuota[] {
       balance: remaining === null ? null : { remaining, unit: optionalString(balance.unit ?? balance.currency ?? row.unit) },
     };
   }).filter((row) => row.windows.length > 0 || row.balance !== null);
-  return magpieQuotas({ data: normalized }).map((card, index) => ({ ...card, id: `external-${index}` }));
+  return magpieQuotas({ data: normalized }, false, seed).map((card, index) => ({ ...card, id: `external-${index}` }));
 }
 
 export function createSubscriptionReader(fetcher: typeof fetch = fetch) {
@@ -298,23 +304,25 @@ export function createSubscriptionReader(fetcher: typeof fetch = fetch) {
   };
   return async (paseo: Paseo, settings: TowerSettings): Promise<TowerSubscriptions> => {
     const mode = settings.quotaSource;
+    const seed = settings.quotaLayoutSeed ?? sessionSeed;
     const usePaseo = mode === "auto" || mode === "paseo" || mode === "both";
     const useMagpie = mode === "magpie" || mode === "both" || (mode === "auto" && settings.magpieEnabled);
     const externalUrl = mode === "auto" || mode === "external" ? externalQuotaUrl(settings.externalQuotaFeed) : null;
     const [native, magpie, external] = await Promise.all([
-      usePaseo ? nativeAdapter(paseo.providers).read() : Promise.resolve({ status: "unavailable" as const, quotas: [] }),
+      usePaseo ? nativeAdapter(paseo.providers, seed).read() : Promise.resolve({ status: "unavailable" as const, quotas: [] }),
       cached("magpie", useMagpie ? {
-        key: String(settings.magpiePort),
-        read: async () => magpieQuotas(await magpieJson(settings.magpiePort, fetcher)("/v1/magpie/quotas?kept=1"), true),
+        key: `${seed}:${settings.magpiePort}`,
+        read: async () => magpieQuotas(await magpieJson(settings.magpiePort, fetcher)("/v1/magpie/quotas?kept=1"), true, seed),
       } : null),
       cached("external", externalUrl ? {
-        key: externalUrl.href,
-        read: async () => normalizeExternalQuotaFeed(await getQuotaJson(externalUrl, fetcher)),
+        key: `${seed}:${externalUrl.href}`,
+        read: async () => normalizeExternalQuotaFeed(await getQuotaJson(externalUrl, fetcher), seed),
       } : null),
     ]);
     const merged = mode === "auto" ? mergeSubscriptionQuotas(native.quotas, magpie.quotas) : { native: native.quotas, magpie: magpie.quotas };
     const names = (cards: TowerQuota[]) => settings.showAccountNames ? cards : cards.map(({ accountName: _name, ...card }) => card);
     return {
+      layoutSeed: seed,
       native: { ...native, quotas: names(merged.native) },
       magpie: { ...magpie, quotas: names(merged.magpie) },
       external: { ...external, quotas: names(external.quotas) },

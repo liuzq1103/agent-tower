@@ -43,10 +43,15 @@ export function correlateTrace(payload: unknown, agents: ReadonlyArray<Pick<Agen
   }
   const latest = new Map<string, TowerCall>();
   const calls = new Map<string, TowerCall>();
+  const updates = new Map<number, z.output<typeof routeSchema>>();
   for (const raw of traceSchema.parse(payload).routes) {
     const parsed = routeSchema.safeParse(raw);
     if (!parsed.success) continue;
     const row = parsed.data;
+    const prior = updates.get(row.id);
+    if (!prior || row.seq > prior.seq || (row.seq === prior.seq && row.done)) updates.set(row.id, row);
+  }
+  for (const row of updates.values()) {
     const agentId = owners.get(row.session);
     const startedAt = Date.parse(row.time);
     if (!agentId || !Number.isFinite(startedAt)) continue;
@@ -89,6 +94,7 @@ export function createCallsReader(fetcher: typeof fetch = fetch) {
         const read = collectPages((cursor) => paseo.agents.list({ page: { limit: 100, cursor } }))
           .then((entries) => entries.map(({ agent }) => agent));
         identity = { expires: Date.now() + 8_000, read };
+        void read.catch(() => { if (identity?.read === read) identity = undefined; });
       }
       const [trace, agents] = await Promise.all([magpieJson(settings.magpiePort, fetcher)("/v1/magpie/trace"), identity.read]);
       return { status: "available", calls: correlateTrace(trace, agents) };

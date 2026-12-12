@@ -2,21 +2,27 @@
 
 AgentTower is a standalone Paseo plugin for seeing which agents are active, how they are organized, and what route evidence is available for each project.
 
+![AgentTower Active screen showing sample subscriptions and project routes](images/active.png)
+
 ## Use
 
 Open **AgentTower** in the Paseo sidebar or Command Center. The single **Active** screen shows subscription quotas at the top, followed by active projects with their orchestration diagrams expanded. Projects use one column on narrow layouts, two when there is room, and up to three on wide displays. Active work is grouped under the Paseo agent that started the branch, including when that agent is idle. Wide cards arrange the orchestrator and calls side by side. Narrow cards stack them. Projects with a recently returned Magpie call stay visible briefly.
 
-The **Magpie** switch enables live calls for the current Paseo host. A row links a gateway request to an agent only when the full session ID matches uniquely. It shows the responding provider, model version where known, request state and measured or estimated token counts. A moving dot follows each active request. When a displayed request completes, the dot moves toward the requesting agent. Reply previews read a short assistant excerpt from that Paseo session on demand. With Magpie disabled, the diagram uses Paseo's agent activity and configured models. The layout and edge motion were inspired by [React Flow examples](https://reactflow.dev/examples) and [Animating Edges](https://next.reactflow.dev/examples/edges/animating-edges).
+Working sessions and permission requests keep a project visible. An agent stopped by an error drops out of Active. A successful response can remain visible for eight seconds. Old gateway requests cannot keep a stopped session active.
+
+The **Magpie** switch enables live calls for the current Paseo host. A row links a gateway request to an agent only when the full session ID matches uniquely. It shows the responding provider, model version where known, request state and measured or estimated token counts. Motion travels toward the model during a request and back toward the agent during a reply. Reply previews read a short assistant excerpt from that Paseo session on demand. With Magpie disabled, the diagram uses Paseo's agent activity and configured models. The layout and edge motion were inspired by [React Flow examples](https://reactflow.dev/examples) and [Animating Edges](https://next.reactflow.dev/examples/edges/animating-edges).
 
 **Subscription quota** shows the account name when provided, plus plan, remaining quota and reset time. Email addresses are shortened to the part before `@`. Turn off **Show account names** for anonymous account aliases. Choose the source above the quota cards or in **Settings → Plugins → AgentTower**.
 
-- **Automatic merge** reads Paseo and, if live Magpie routing is enabled, Magpie. It merges matching accounts or one unambiguous matching subscription window. The usable, unexpired reading wins per window, followed by the newer reading and then Paseo if timestamps tie. Unique windows and separate accounts are retained. A configured external feed is displayed alongside these sources.
+- **Automatic merge** reads Paseo and, if live Magpie routing is enabled, Magpie. It merges matching accounts or one unambiguous matching subscription window. Two anonymous MiniMax readings can differ in percentage when their periods and reset times match uniquely. The usable, unexpired reading wins per window, followed by the newer reading and then Paseo if timestamps tie. Unique windows, balances and separate accounts are retained. A configured external feed is displayed alongside these sources.
 - **Paseo only** reads subscriptions from the current Paseo host.
 - **Magpie only** reads subscriptions from the configured Magpie port. The live routing switch can be off.
 - **Paseo + Magpie separately** shows both sets of cards for comparison.
 - **External only** reads the URL set under Advanced settings.
 
-AgentTower settings are saved per Paseo host. Set the interface to follow Paseo, use English or use Simplified Chinese. The animation follows system reduced-motion preferences and can also be disabled in AgentTower. Advanced settings control the Magpie loopback port, live-route refresh interval and external quota URL.
+Choose **Edit cards** beside Subscription quota, enter display names, move cards with the arrows and select **Save**. Clear a name to use its default. **Restore defaults** resets the visible cards before saving. Use **Show all** to expand a subscription with more than two windows. Indistinguishable anonymous subscriptions from the same provider and source follow their reporting order.
+
+AgentTower settings are saved per Paseo host. Card preferences use opaque identifiers and a random salt. Custom names remain visible when account names are hidden. Set the interface to follow Paseo, use English or use Simplified Chinese. The animation follows system reduced-motion preferences and can also be disabled in AgentTower. Advanced settings control the Magpie loopback port, live-route refresh interval and external quota URL.
 
 ## Install
 

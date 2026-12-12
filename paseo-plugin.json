@@ -1,7 +1,8 @@
 {
   "id": "agent-tower",
   "name": "AgentTower",
-  "media": [],
+  "description": "Monitor subscription quotas, active agents and model routes by project in a read-only Paseo dashboard.",
+  "media": ["images/active.png"],
   "requirements": {
     "paseo": ">=0.13.0"
   }

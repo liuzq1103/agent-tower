@@ -1,7 +1,8 @@
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useSettings } from "@getpaseo/plugin/client";
 import { useState } from "react";
-import { Pressable, ScrollView, Switch, Text, TextInput, View } from "react-native";
+import { ScrollView } from "@getpaseo/plugin/client/ui";
+import { Pressable, Switch, Text, TextInput, View } from "react-native";
 import { defaultTowerSettings, languages, quotaSources, towerSettings, type TowerSettings } from "../shared/tower-settings";
 import { TowerLanguage, useTowerTranslation } from "./i18n";
 
@@ -23,7 +24,7 @@ function OptionGroup<T extends string>({ values, current, change, colors, label,
   disabled?: boolean;
 }) {
   return (
-    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, maxWidth: "100%" }}>
       {values.map((item) => (
         <Pressable key={item} accessibilityRole="button" disabled={disabled}
           accessibilityState={{ selected: item === current, disabled }} onPress={() => change(item)}

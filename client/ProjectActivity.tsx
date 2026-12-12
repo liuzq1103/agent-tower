@@ -1,5 +1,6 @@
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { usePaseo } from "@getpaseo/plugin/client";
+import { Icon } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { AccessibilityInfo, Animated, Easing, Platform, Pressable, Text, View } from "react-native";
@@ -7,6 +8,8 @@ import { agentActivity, parentOf, type DashboardAgent } from "../shared/agent-tr
 import { isInFlight, type TowerCall } from "../shared/tower-calls";
 import { clip, isPlaceholderTitle } from "../shared/tower";
 import { useTowerTranslation } from "./i18n";
+import { providerIcon } from "../shared/provider-icons";
+import { watchReducedMotion } from "./web";
 
 type Colors = PluginScreenProps["theme"]["colors"];
 const providerLabels: Record<string, string> = {
@@ -24,20 +27,7 @@ export function agentLabel(agent: DashboardAgent) {
 export function useOrchestrationMotion(enabled: boolean) {
   const [reducedMotion, setReducedMotion] = useState(true);
   useEffect(() => {
-    if (Platform.OS === "web") {
-      const web = globalThis as typeof globalThis & {
-        matchMedia?(query: string): {
-          matches: boolean;
-          addEventListener(type: "change", listener: () => void): void;
-          removeEventListener(type: "change", listener: () => void): void;
-        };
-      };
-      const media = web.matchMedia?.("(prefers-reduced-motion: reduce)");
-      const update = () => setReducedMotion(media?.matches ?? false);
-      update();
-      media?.addEventListener("change", update);
-      return () => media?.removeEventListener("change", update);
-    }
+    if (Platform.OS === "web") return watchReducedMotion(setReducedMotion);
     let mounted = true;
     const listener = AccessibilityInfo.addEventListener("reduceMotionChanged", setReducedMotion);
     void AccessibilityInfo.isReduceMotionEnabled().then((value) => { if (mounted) setReducedMotion(value); }).catch(() => {});
@@ -46,38 +36,45 @@ export function useOrchestrationMotion(enabled: boolean) {
   return enabled && !reducedMotion;
 }
 
-export function FlowLine({ active, returned = false, animate, colors, branch = false, vertical = false }: {
-  active: boolean; returned?: boolean; animate: boolean; colors: Colors; branch?: boolean; vertical?: boolean;
+function FlowLine({ active, returned = false, reverse = false, animate, colors, seed }: {
+  active: boolean; returned?: boolean; reverse?: boolean; animate: boolean; colors: Colors; seed: string;
 }) {
-  const distance = useRef(new Animated.Value(0)).current;
+  const [distance] = useState(() => new Animated.Value(0));
   const previous = useRef(active);
   const [length, setLength] = useState(0);
+  const phase = [...seed].reduce((value, char) => (value * 31 + char.charCodeAt(0)) % 997, 0);
   useEffect(() => {
     const before = previous.current;
     previous.current = active;
     distance.setValue(0);
     if (!animate || (!active && !(before && returned))) return;
     const timing = { useNativeDriver: Platform.OS !== "web", isInteraction: false, easing: Easing.linear };
-    if (before && returned && !active) distance.setValue(1);
     const animation = active
-      ? Animated.loop(Animated.timing(distance, { ...timing, toValue: 1, duration: 1400 }))
-      : Animated.timing(distance, { ...timing, toValue: 0, duration: 650 });
-    animation.start();
-    return () => animation.stop();
-  }, [active, returned, distance, animate]);
+      ? Animated.loop(Animated.timing(distance, { ...timing, toValue: 1, duration: 1500 + phase % 420 }))
+      : Animated.timing(distance, { ...timing, toValue: 1, duration: 720 });
+    const launch = setTimeout(() => animation.start(), active ? phase % 550 : 0);
+    return () => { clearTimeout(launch); animation.stop(); };
+  }, [active, returned, distance, animate, phase, reverse]);
   const tone = returned ? colors.statusSuccess : active ? colors.accent : colors.border;
-  const travel = distance.interpolate({ inputRange: [0, 1], outputRange: [0, Math.max(0, length - 7)] });
+  const backward = returned || reverse;
+  const span = Math.max(0, length - 9);
+  const travel = distance.interpolate({ inputRange: [0, 1], outputRange: backward ? [span, 0] : [0, span] });
   return (
-    <View accessible={false} onLayout={({ nativeEvent }) => setLength(vertical ? nativeEvent.layout.height : nativeEvent.layout.width)}
-      style={vertical ? { width: 18, height: 17, alignItems: "center" }
-        : { flex: branch ? undefined : 1, width: branch ? 28 : undefined, minWidth: 18, height: 12, justifyContent: "center" }}>
-      <View style={{ height: vertical ? "100%" : 2, width: vertical ? 2 : undefined,
-        borderRadius: 2, backgroundColor: tone, opacity: active ? 0.62 : 1 }} />
-      {animate ? <Animated.View pointerEvents="none" style={{
-        position: "absolute", width: 7, height: 7, borderRadius: 4, backgroundColor: tone,
-        transform: vertical ? [{ translateY: travel }] : [{ translateX: travel }],
-        opacity: distance.interpolate({ inputRange: [0, 0.06, 0.92, 1], outputRange: [0, 1, 1, returned ? 1 : 0] }),
-      }} /> : null}
+    <View accessible={false} onLayout={({ nativeEvent }) => setLength(nativeEvent.layout.width)}
+      style={{ flex: 1, minWidth: 32, height: 16, justifyContent: "center" }}>
+      <View style={{ height: 2, borderRadius: 2, backgroundColor: tone, opacity: active || returned ? 0.32 : 1 }} />
+      <View style={{ position: "absolute", top: 5, ...(backward ? { left: 1 } : { right: 1 }),
+        width: 6, height: 6, borderTopWidth: 1.5, borderRightWidth: 1.5, borderColor: tone,
+        transform: [{ rotate: backward ? "-135deg" : "45deg" }] }} />
+      {animate && (active || returned) ? <Animated.View pointerEvents="none" style={{
+        position: "absolute", left: 0, top: 4, width: 8, height: 8, borderRadius: 4, backgroundColor: tone,
+        transform: [{ translateX: travel }],
+        opacity: distance.interpolate({ inputRange: [0, 0.12, 0.85, 1], outputRange: [0, 1, 1, 0] }),
+      }}>
+        <View style={{ position: "absolute", top: -4, left: -4, width: 16, height: 16, borderRadius: 8, backgroundColor: tone, opacity: 0.17 }} />
+        {[5, 10, 15].map((offset) => <View key={offset} style={{ position: "absolute", top: 2, left: 2 + (backward ? offset : -offset),
+          width: 4, height: 4, borderRadius: 2, backgroundColor: tone, opacity: 0.8 - offset / 22 }} />)}
+      </Animated.View> : null}
     </View>
   );
 }
@@ -100,9 +97,10 @@ function CallRow({ agent, call, colors, animate }: { agent: DashboardAgent; call
   return (
     <View style={{ gap: 6 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-        <Text style={{ color: colors.foregroundMuted, fontSize: 12 }} numberOfLines={1}>{providerName(agent.provider)} · Magpie</Text>
-        <FlowLine active={isInFlight(call)} returned={call.state === "completed"} animate={animate} colors={colors} />
-        <View style={{ flexShrink: 1, minWidth: 0 }}>
+        <Text style={{ color: colors.foregroundMuted, fontSize: 12, maxWidth: "36%" }} numberOfLines={2}>{providerName(agent.provider)} · Magpie</Text>
+        <FlowLine seed={`${agent.id}/${call.id}`} active={isInFlight(call)} reverse={call.state === "answering"}
+          returned={call.state === "completed"} animate={animate} colors={colors} />
+        <View style={{ flexShrink: 1, minWidth: 0, maxWidth: "47%" }}>
           <Text style={{ color: colors.foreground, fontWeight: "600", fontSize: 12 }} numberOfLines={2}>
             {call.provider === "codex" ? "ChatGPT" : providerName(call.provider)}{model ? ` · ${model}` : ""}
           </Text>
@@ -121,13 +119,13 @@ function CallRow({ agent, call, colors, animate }: { agent: DashboardAgent; call
   );
 }
 
-function ReplyPreview({ agent, calls, colors }: { agent: DashboardAgent; calls: readonly TowerCall[]; colors: Colors }) {
+function ReplyPreview({ agent, calls, colors, hostId }: { agent: DashboardAgent; calls: readonly TowerCall[]; colors: Colors; hostId: string }) {
   const paseo = usePaseo();
   const { t } = useTowerTranslation();
   const turnId = agent.activeTurn?.turnId;
   const startedAt = calls.length ? Math.min(...calls.map((call) => call.startedAt)) : Date.parse(agent.activeTurn?.startedAt ?? "");
   const query = useQuery({
-    queryKey: ["agent-tower", "reply-preview", agent.id, turnId ?? startedAt],
+    queryKey: ["agent-tower", "reply-preview", hostId, agent.id, turnId ?? startedAt],
     queryFn: async () => {
       const page = await paseo.agents.ref(agent.id).timeline.refetch({ direction: "tail", limit: 24 });
       for (const entry of [...page.entries].reverse()) {
@@ -150,7 +148,8 @@ function ReplyPreview({ agent, calls, colors }: { agent: DashboardAgent; calls: 
   );
 }
 
-export function AgentActivityRow({ agent, parent, shownCalls, colors, showGateway, animate, split, open }: {
+export function AgentActivityRow({ agent, parent, shownCalls, colors, showGateway, animate, split, open, hostId }: {
+  hostId: string;
   agent: DashboardAgent;
   parent?: DashboardAgent;
   shownCalls: readonly TowerCall[];
@@ -163,6 +162,7 @@ export function AgentActivityRow({ agent, parent, shownCalls, colors, showGatewa
   const { t } = useTowerTranslation();
   const [preview, setPreview] = useState(false);
   const activity = agentActivity(agent);
+  const icon = providerIcon(agent.provider);
   const gatewayActivity = showGateway && shownCalls.some(isInFlight);
   const tone = activity === "awaiting" ? colors.statusWarning : gatewayActivity || activity === "working" ? colors.accent : colors.statusSuccess;
   const routes = showGateway && shownCalls.length ? shownCalls.map((call) =>
@@ -170,9 +170,9 @@ export function AgentActivityRow({ agent, parent, shownCalls, colors, showGatewa
   ) : (
     <View style={{ gap: 6 }}>
       <View style={{ flexDirection: "row", gap: 7, alignItems: "center" }}>
-        <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{providerName(agent.provider)}</Text>
-        <FlowLine active={activity === "working"} animate={animate} colors={colors} />
-        <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: "600", flexShrink: 1 }} numberOfLines={2}>
+        <Text style={{ color: colors.foregroundMuted, fontSize: 12, maxWidth: "36%" }} numberOfLines={2}>{providerName(agent.provider)}</Text>
+        <FlowLine seed={agent.id} active={activity === "working"} animate={animate} colors={colors} />
+        <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: "600", flexShrink: 1, maxWidth: "47%" }} numberOfLines={2}>
           {agent.model ?? t("tower.modelUnknown")}
         </Text>
       </View>
@@ -180,17 +180,22 @@ export function AgentActivityRow({ agent, parent, shownCalls, colors, showGatewa
         <Text style={{ color: tone, fontSize: 12, fontWeight: "600" }}>
           {activity === "awaiting" ? t("tower.awaitingLabel") : activity === "working" ? t("tower.workingLabel") : t("tower.returned")}
         </Text>
-        {agent.model ? <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{t("tower.requestedRoute")}</Text> : null}
+        {agent.model ? <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{t("tower.configuredRoute")}</Text> : null}
       </View>
     </View>
   );
   return (
-    <View style={{ gap: 9, padding: 11, borderWidth: 1, borderRadius: 9, borderColor: colors.border, backgroundColor: colors.surface0 }}>
-      <View style={{ flexDirection: split ? "row" : "column", gap: 12, alignItems: split ? "flex-start" : "stretch" }}>
-        <View style={{ flexDirection: "row", alignItems: "flex-start", flex: split ? 0.85 : undefined, minWidth: 0, gap: 8 }}>
-          <View style={{ marginTop: 5, width: 7, height: 7, borderRadius: 4, backgroundColor: tone }} />
+    <View style={{ gap: 8, paddingHorizontal: 13, paddingTop: 12, paddingBottom: 7, borderWidth: 1, borderRadius: 10, borderColor: colors.border, backgroundColor: colors.surface0 }}>
+      <View style={{ flexDirection: split ? "row" : "column", gap: 9, alignItems: split ? "flex-start" : "stretch" }}>
+        <View style={{ flexDirection: "row", alignItems: "center", flex: split ? 0.85 : undefined, minWidth: 0, gap: 9 }}>
+          <View style={{ width: 26, height: 26, alignItems: "center", justifyContent: "center", borderRadius: 8, backgroundColor: colors.surface2 }}>
+            {icon.kind === "svg" ? <Icon icon={{ svg: icon.svg }} size={17} color={colors.foreground} />
+              : <Text style={{ color: colors.foreground, fontWeight: "700", fontSize: 13 }}>{icon.letter}</Text>}
+            <View style={{ position: "absolute", right: -2, bottom: -2, width: 10, height: 10, borderRadius: 5, borderWidth: 1.5,
+              borderColor: colors.surface0, backgroundColor: tone }} />
+          </View>
           <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-            <Text style={{ color: colors.foreground, fontWeight: "700", fontSize: 13, lineHeight: 18 }} numberOfLines={2}>{agentLabel(agent)}</Text>
+            <Text style={{ color: colors.foreground, fontWeight: "700", fontSize: 14, lineHeight: 19 }} numberOfLines={2}>{agentLabel(agent)}</Text>
             {parent ? <Text style={{ color: colors.foregroundMuted, fontSize: 11 }} numberOfLines={1}>
               {t("tower.delegatedBy", { agent: agentLabel(parent) })}
             </Text> : null}
@@ -198,15 +203,15 @@ export function AgentActivityRow({ agent, parent, shownCalls, colors, showGatewa
         </View>
         <View style={{ flex: split ? 1.25 : undefined, minWidth: 0, gap: 9 }}>{routes}</View>
       </View>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 16, alignItems: "center", minHeight: 26 }}>
         {!agent.subagent ? <Pressable accessibilityRole="button" accessibilityState={{ expanded: preview }} onPress={() => setPreview((value) => !value)}>
-          <Text style={{ color: colors.accent, fontSize: 12 }}>{t(preview ? "tower.hideReply" : "tower.showReply")}</Text>
+          <Text style={{ color: colors.foregroundMuted, fontSize: 12, paddingVertical: 4 }}>{t(preview ? "tower.hideReply" : "tower.showReply")}</Text>
         </Pressable> : null}
         {open ? <Pressable accessibilityRole="button" onPress={() => open(agent.subagent ? agent.id.split(":")[1] ?? parentOf(agent) ?? agent.id : agent.id)}>
-          <Text style={{ color: colors.accent, fontSize: 12 }}>{t("tower.openSession")}</Text>
+          <Text style={{ color: colors.accent, fontSize: 12, paddingVertical: 4 }}>{t("tower.openSession")} ↗</Text>
         </Pressable> : null}
       </View>
-      {preview ? <ReplyPreview agent={agent} calls={shownCalls} colors={colors} /> : null}
+      {preview ? <ReplyPreview hostId={hostId} agent={agent} calls={shownCalls} colors={colors} /> : null}
     </View>
   );
 }

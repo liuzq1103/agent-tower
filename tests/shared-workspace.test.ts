@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { deleteTeam, shareWorkspace, unshareWorkspace } from "../server/team";
+import { deleteTeam, shareWorkspace, unshareWorkspace } from "./legacy-team";
 import { LABEL } from "../shared/cleanup";
 import { orchestratorPrompt, teamChangedMessage } from "../shared/prompt";
 import { parseTeam, serializeTeam, TeamSchema, type Team } from "../shared/team";

@@ -27,6 +27,11 @@ export const towerSettings = defineSettings({
     magpiePort: z.number().int().min(1).max(65535).default(3425),
     language: z.enum(languages).default("auto"),
     quotaSource: z.enum(quotaSources).default("auto"),
+    quotaLayout: z.array(z.object({
+      key: z.string().min(1).max(160),
+      name: z.string().trim().max(48),
+    })).default([]),
+    quotaLayoutSeed: z.string().regex(/^[0-9a-f]{32}$/).optional(),
     showAccountNames: z.boolean().default(true),
     animate: z.boolean().default(true),
     refreshSeconds: z.number().int().min(2).max(30).default(3),

@@ -168,6 +168,15 @@ it("shows short account names from Paseo and Magpie and masks them on request", 
   expect(fetcher.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(["/v1/magpie/quotas"]);
 });
 
+it("uses the product name and keeps the card identifier across visibility changes", async () => {
+  const paseo = { providers: { listUsage: async () => ({ fetchedAt: timestamp, providers: [{
+    providerId: "better-paseo-antigravity", displayName: "Better Paseo Antigravity", status: "available", windows: [],
+  }] }) } } as unknown as Paseo;
+  const initial = await createSubscriptionReader()(paseo, defaultTowerSettings);
+  const masked = await createSubscriptionReader()(paseo, { ...defaultTowerSettings, quotaLayoutSeed: initial.layoutSeed, showAccountNames: false });
+  expect(masked.native.quotas[0]).toMatchObject({ label: "Antigravity", layoutId: initial.native.quotas[0]?.layoutId });
+});
+
 it("reads only the selected source and keeps Paseo and Magpie cards separate in both mode", async () => {
   const data = { fetchedAt: timestamp, providers: [{
     providerId: "codex", displayName: "ChatGPT (demo@example.com)", status: "available",
