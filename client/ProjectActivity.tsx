@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { AccessibilityInfo, Animated, Easing, Platform, Pressable, Text, View } from "react-native";
 import { agentActivity, parentOf, type DashboardAgent } from "../shared/agent-tree";
 import { isInFlight, type TowerCall } from "../shared/tower-calls";
+import { elapsedTurn } from "../shared/tower-review";
 import { clip, isPlaceholderTitle } from "../shared/tower";
 import { useTowerTranslation } from "./i18n";
 import { providerIcon } from "../shared/provider-icons";
@@ -148,7 +149,8 @@ function ReplyPreview({ agent, calls, colors, hostId }: { agent: DashboardAgent;
   );
 }
 
-export function AgentActivityRow({ agent, parent, shownCalls, colors, showGateway, animate, split, open, hostId }: {
+export function AgentActivityRow({ agent, parent, shownCalls, colors, showGateway, animate, split, open, hostId, now }: {
+  now: number;
   hostId: string;
   agent: DashboardAgent;
   parent?: DashboardAgent;
@@ -162,6 +164,7 @@ export function AgentActivityRow({ agent, parent, shownCalls, colors, showGatewa
   const { t } = useTowerTranslation();
   const [preview, setPreview] = useState(false);
   const activity = agentActivity(agent);
+  const elapsed = elapsedTurn(agent, now);
   const icon = providerIcon(agent.provider);
   const gatewayActivity = showGateway && shownCalls.some(isInFlight);
   const tone = activity === "awaiting" ? colors.statusWarning : gatewayActivity || activity === "working" ? colors.accent : colors.statusSuccess;
@@ -196,6 +199,9 @@ export function AgentActivityRow({ agent, parent, shownCalls, colors, showGatewa
           </View>
           <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
             <Text style={{ color: colors.foreground, fontWeight: "700", fontSize: 14, lineHeight: 19 }} numberOfLines={2}>{agentLabel(agent)}</Text>
+            {elapsed ? <Text style={{ fontSize: 11, fontVariant: ["tabular-nums"], color: colors.foregroundMuted }}>
+              {t("tower.turnTime", { time: elapsed })}
+            </Text> : null}
             {parent ? <Text style={{ color: colors.foregroundMuted, fontSize: 11 }} numberOfLines={1}>
               {t("tower.delegatedBy", { agent: agentLabel(parent) })}
             </Text> : null}

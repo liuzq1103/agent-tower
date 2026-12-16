@@ -86,6 +86,8 @@ function SettingsForm({ settings, colors }: { settings: Ready; colors: Colors })
       </View>
       <ToggleField colors={colors} label={t("tower.showAccountNames")} value={draft.showAccountNames}
         onChange={(value) => change("showAccountNames", value)} />
+      <ToggleField colors={colors} label={t("tower.showApprovals")} value={draft.showApprovals}
+        onChange={(value) => change("showApprovals", value)} />
       <ToggleField colors={colors} label={t("tower.animate")} value={draft.animate}
         onChange={(value) => change("animate", value)} />
       <Pressable accessibilityRole="button" accessibilityState={{ expanded: advanced }} onPress={() => setAdvanced((value) => !value)}>

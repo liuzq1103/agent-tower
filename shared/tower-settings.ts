@@ -33,6 +33,7 @@ export const towerSettings = defineSettings({
     })).default([]),
     quotaLayoutSeed: z.string().regex(/^[0-9a-f]{32}$/).optional(),
     showAccountNames: z.boolean().default(true),
+    showApprovals: z.boolean().default(true),
     animate: z.boolean().default(true),
     refreshSeconds: z.number().int().min(2).max(30).default(3),
     externalQuotaFeed: z.string().trim().max(2048).refine((value) => !value || externalQuotaUrl(value) !== null).default(""),

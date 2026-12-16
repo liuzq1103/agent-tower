@@ -1,8 +1,8 @@
 {
   "name": "@liuzq1103/agent-tower",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "license": "MIT",
-  "description": "Monitor subscription quotas, active agents and model routes by project in a read-only Paseo dashboard.",
+  "description": "Review tool requests, approve or deny individual actions, and monitor active agents, model routes and quotas in Paseo.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/liuzq1103/agent-tower.git"
@@ -32,6 +32,7 @@
     "shared/tower.ts",
     "shared/tower-calls.ts",
     "shared/tower-pages.ts",
+    "shared/tower-review.ts",
     "shared/tower-routing.ts",
     "shared/tower-settings.ts",
     "shared/tower-usage.ts"

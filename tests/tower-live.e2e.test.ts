@@ -39,6 +39,9 @@ describe.skipIf(!url)("installed AgentTower", () => {
     expect(installed.find(({ id }) => id === "agent-tower")?.name).toBe("AgentTower");
     expect(plugin?.clientBundle).toContain("tower-active");
     expect(plugin?.clientBundle).toContain("tower.editCards");
+    expect(plugin?.clientBundle).toContain("tower.allowOnce");
+    expect(plugin?.clientBundle).toContain("respondToPermission");
+    expect(plugin?.clientBundle).toContain("tower.searchActivity");
     expect(plugin?.clientBundle.match(/\.addScreen\(/g)).toHaveLength(1);
     expect(plugin?.clientBundle.match(/\.addSettingsScreen\(/g)).toHaveLength(1);
     expect(plugin?.clientBundle).not.toMatch(/\.addWorkspacePanel\(|"tower-team"/);

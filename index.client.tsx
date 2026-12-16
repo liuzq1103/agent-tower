@@ -19,7 +19,7 @@ export default function contribute(client: PluginClientContext) {
     id: TOWER_SCREEN_ID,
     title: "AgentTower",
     icon: "Network",
-    keywords: ["active", "routing", "orchestration", "活跃", "路由", "编排"],
+    keywords: ["active", "routing", "orchestration", "approvals", "permissions", "活跃", "路由", "编排", "审批", "权限"],
     context: "global",
     onSelect({ openScreen }) {
       openScreen({ screenId: TOWER_SCREEN_ID });

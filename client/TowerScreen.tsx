@@ -3,7 +3,9 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { Loading, ScrollView, SidebarRow } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
-import { Pressable, Switch, Text, View } from "react-native";
+import { Pressable, Switch, Text, TextInput, View } from "react-native";
+import { filterActivity, reviewItems, type ActivityFilter } from "../shared/tower-review";
+import { ReviewQueue } from "./ReviewQueue";
 import { agentActivity, type DashboardAgent } from "../shared/agent-tree";
 import { activeRows, isInFlight, orchestrationGroups, projectColumns, towerCallsRpc, type TowerCall } from "../shared/tower-calls";
 import { useDashboardData } from "./AgentDashboard";
@@ -16,7 +18,8 @@ export const TOWER_SCREEN_ID = "tower-active";
 type ProjectSection = { name: string; agents: DashboardAgent[] };
 type ActivityRow = { agent: DashboardAgent; parent?: DashboardAgent; calls: TowerCall[] };
 
-function ProjectCard({ project, rows, width, colors, compact, showGateway, animate, open, hostId }: {
+function ProjectCard({ project, rows, width, colors, compact, showGateway, animate, open, hostId, now }: {
+  now: number;
   hostId: string;
   project: ProjectSection;
   rows: ActivityRow[];
@@ -78,7 +81,7 @@ function ProjectCard({ project, rows, width, colors, compact, showGateway, anima
                       backgroundColor: agentActivity(agent) === "working" ? colors.accent : colors.border }} />
                   </View> : null}
                   <View style={{ flex: 1, minWidth: 0, paddingTop: delegates && (!wide || index) ? 9 : 0 }}>
-                    <AgentActivityRow hostId={hostId} agent={agent} parent={parent?.id === leader.id ? undefined : parent}
+                    <AgentActivityRow hostId={hostId} agent={agent} now={now} parent={parent?.id === leader.id ? undefined : parent}
                       shownCalls={calls} colors={colors} showGateway={showGateway} animate={animate}
                       split={(width ?? 0) >= (delegates ? 960 : 760)} open={open} />
                   </View>
@@ -132,11 +135,11 @@ function TowerScreenContent({ theme, host, layout, navigation, openSettings, dat
   }, [traceReady, trace.data]);
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    if (!traceReady) return;
-    setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), 1_000);
     return () => clearInterval(timer);
-  }, [traceReady]);
+  }, []);
+  const [filter, setFilter] = useState<ActivityFilter>("all");
+  const [search, setSearch] = useState("");
   const [width, setWidth] = useState(0);
   const sections = useMemo(() => {
     const names = new Map((data.projects.data?.projects ?? []).map((project) =>
@@ -155,10 +158,23 @@ function TowerScreenContent({ theme, host, layout, navigation, openSettings, dat
     for (const agent of data.dashboardAgents) byWorkspace.get(agent.workspaceId ?? "")?.agents.push(agent);
     return [...projects].sort(([, a], [, b]) => a.name.localeCompare(b.name));
   }, [data.projects.data, data.workspaces.data, data.dashboardAgents]);
-  const visible = useMemo(() => sections.flatMap(([id, project]) => {
+  const reviews = useMemo(() => !config.showApprovals || settings.status !== "ready" ? [] :
+    sections.flatMap(([, project]) => project.agents.flatMap(agent =>
+      reviewItems(agent).map(item => ({ ...item, project: project.name })))), [sections, config.showApprovals, settings.status]);
+  const active = useMemo(() => sections.flatMap(([id, project]) => {
     const rows = activeRows(project.agents, byAgent, now);
     return rows.length ? [{ id, project, rows }] : [];
   }), [sections, byAgent, now]);
+  const rows = active.flatMap(section => section.rows);
+  const filters = [
+    ["all", t("screen.filterAll", { count: rows.length })],
+    ["working", t("tower.workingCount", { count: rows.filter(row => agentActivity(row.agent) === "working").length })],
+    ["awaiting", t("tower.awaitingCount", { count: rows.filter(row => agentActivity(row.agent) === "awaiting").length })],
+  ] as const;
+  const visible = active.flatMap(section => {
+    const matched = filterActivity(section.rows, section.project.name, filter, search);
+    return matched.length ? [{ ...section, rows: matched }] : [];
+  });
   const gap = 14;
   const columns = layout.compact ? 1 : projectColumns(visible.length, width);
   const cardWidth = width ? Math.floor((width - (columns - 1) * gap) / columns) : undefined;
@@ -192,25 +208,48 @@ function TowerScreenContent({ theme, host, layout, navigation, openSettings, dat
           </Pressable>
         </View>
       </View>
+      {!loading && !error ? <ReviewQueue items={reviews} colors={colors} open={open} refresh={data.agents.refetch} /> : null}
       <SubscriptionQuotas hostId={host.id} config={config} settings={settings} colors={colors} compact={layout.compact} />
       {settings.saveError || settings.status === "invalid" || settings.status === "error" ? (
         <Text accessibilityRole="alert" style={{ color: colors.statusDanger, fontSize: 12 }}>{t("tower.settingsError")}</Text>
       ) : null}
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
         <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 16, fontWeight: "700" }}>{t("tower.activeProjects")}</Text>
         {!loading && !error ? <Text style={{ color: colors.foregroundMuted, backgroundColor: colors.surface2, borderRadius: 9,
           paddingHorizontal: 7, paddingVertical: 2, fontSize: 12 }}>{visible.length}</Text> : null}
+        {!loading && !error && active.length > 0 ? <>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          {filters.map(([id, label]) => (
+            <Pressable key={id} accessibilityRole="button" accessibilityState={{ selected: filter === id }}
+              onPress={() => setFilter(id)} style={{ paddingVertical: 8, paddingHorizontal: 10, borderRadius: 8,
+                backgroundColor: filter === id ? colors.accent : colors.surface1 }}>
+              <Text style={{ fontSize: 12, fontWeight: "600", color: filter === id ? colors.accentForeground
+                : id === "awaiting" ? colors.statusWarning : colors.foreground }}>{label}</Text>
+            </Pressable>
+          ))}
+          </View>
+          <View style={{ flexDirection: "row", flexGrow: 1, flexBasis: 240, maxWidth: 360, alignItems: "center", marginLeft: "auto",
+            borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
+            <TextInput accessibilityLabel={t("tower.searchActivity")} value={search} onChangeText={setSearch}
+              placeholder={t("tower.searchActivity")} placeholderTextColor={colors.foregroundMuted} autoCapitalize="none"
+              style={{ flex: 1, minWidth: 0, padding: 9, fontSize: 13, color: colors.foreground }} />
+            {search ? <Pressable accessibilityRole="button" accessibilityLabel={t("tower.clearSearch")} onPress={() => setSearch("")}
+              style={{ paddingHorizontal: 12, paddingVertical: 6 }}><Text style={{ color: colors.foreground }}>×</Text></Pressable> : null}
+          </View>
+        </> : null}
       </View>
       {loading ? <Loading /> : null}
       {error ? <Text accessibilityRole="alert" style={{ color: colors.statusDanger }}>{t("dashboardError")}</Text> : null}
       {config.magpieEnabled && (trace.isError || trace.data?.status === "unavailable") ? (
         <Text style={{ color: colors.statusWarning, fontSize: 12 }}>{t("tower.traceUnavailable")}</Text>
       ) : null}
-      {!loading && !error && visible.length === 0 ? <Text style={{ color: colors.foregroundMuted }}>{t("tower.noActiveProjects")}</Text> : null}
+      {!loading && !error && visible.length === 0 ? <Text style={{ color: colors.foregroundMuted }}>
+        {t(active.length ? "screen.noMatchingAgents" : "tower.noActiveProjects")}
+      </Text> : null}
       <View onLayout={({ nativeEvent }) => setWidth(nativeEvent.layout.width)}
         style={{ alignSelf: "stretch", flexDirection: "row", flexWrap: "wrap", alignItems: "flex-start", gap }}>
         {!loading && !error ? visible.map(({ id, project, rows }) => (
-          <ProjectCard key={id} hostId={host.id} project={project} rows={rows} width={cardWidth} colors={colors}
+          <ProjectCard key={id} hostId={host.id} project={project} rows={rows} now={now} width={cardWidth} colors={colors}
             compact={layout.compact || columns > 1} showGateway={traceReady} animate={animate} open={open} />
         )) : null}
       </View>

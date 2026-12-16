@@ -1,7 +1,7 @@
 {
   "id": "agent-tower",
   "name": "AgentTower",
-  "description": "Monitor subscription quotas, active agents and model routes by project in a read-only Paseo dashboard.",
+  "description": "Review tool requests, approve or deny individual actions, and monitor active agents, model routes and quotas in Paseo.",
   "media": ["images/active.png"],
   "requirements": {
     "paseo": ">=0.13.0"
