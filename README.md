@@ -8,7 +8,7 @@ AgentTower is a standalone Paseo plugin for reviewing tool requests and monitori
 
 Open **AgentTower** in the Paseo sidebar or Command Center. Active projects follow the subscription quotas with their orchestration diagrams expanded. Projects use one column on narrow layouts, two when there is room, and up to three on wide displays. Active work is grouped under the Paseo agent that started the branch, including when that agent is idle.
 
-**Needs review** appears inside each task or subtask with pending requests. For provider-managed subtasks, AgentTower uses an explicit subagent ID to match a running child. Unmatched requests stay with the owning session. Long requests start with a four-line preview. Choose **Review full request** to inspect and allow the operation, or **Deny** directly from the preview. This includes Better Paseo Antigravity commands with recognized single-use actions.
+**Needs review** appears inside each task or subtask with pending requests. For provider-managed subtasks, AgentTower uses an explicit subagent ID to match a running child. Unmatched requests stay with the owning session. Long requests start with a four-line preview. **Allow once** and **Deny** are available directly from the preview and apply to the entire request. Choose **Review full request** to inspect all details. This includes Better Paseo Antigravity commands with recognized single-use actions.
 
 AgentTower refreshes the owning session and checks that the same turn, request and options are pending before sending a decision. It never applies suggested permission rules. Use **Open session** for questions, plans, ambiguous choices, missing or oversized details, sensitive requests or uncertain delivery.
 

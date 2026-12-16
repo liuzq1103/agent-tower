@@ -65,7 +65,6 @@ function RequestCard({ item, colors, context, refresh }: Omit<QueueProps, "items
       ) : null}
       <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
         {item.actionable && state === "ready" ? (["allow", "deny"] as const).map(decision => {
-          if (decision === "allow" && collapsed) return null;
           const label = t(decision === "allow" ? "tower.allowOnce" : "tower.deny");
           return (
             <Pressable key={decision} accessibilityRole="button" accessibilityLabel={`${label} · ${context} · ${item.name}`}

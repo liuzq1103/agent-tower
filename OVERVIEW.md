@@ -2,7 +2,7 @@
 
 AgentTower brings tool approvals, active projects, agent routing and subscription quotas together on one Paseo screen.
 
-- Review requests inside each task or subtask. Expand a long request to allow it or deny it from the preview. Questions, plans and ambiguous choices open in the original session.
+- Review requests inside each task or subtask. Allow once or deny directly from a long request's preview, or expand it to inspect the full details. Questions, plans and ambiguous choices open in the original session.
 - Find quota-paused tasks across projects, including Better Paseo Antigravity. Opt in separately for each stopped task to send one continue message to its original session after reset. Cancel before dispatch.
 - Filter working and waiting agents, search by project, agent or model, and see elapsed time for turns with a known start.
 - Subscription cards show the account, source, remaining percentage and reset time. Use Edit cards to rename or reorder them. Automatic mode combines matching Paseo and Magpie quotas. Source selection also supports a user-configured external JSON feed.
