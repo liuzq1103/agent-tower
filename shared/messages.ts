@@ -1114,7 +1114,7 @@ export const zh: Shape<typeof en> = {
     activeProjects: "活跃项目",
     reviewQueue: "待处理请求",
     showApprovals: "显示待处理请求和审批按钮",
-    allowOnce: "仅本次批准",
+    allowOnce: "允许一次",
     deny: "拒绝",
     reviewDetails: "查看完整请求",
     hideDetails: "收起详情",

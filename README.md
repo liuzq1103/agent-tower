@@ -6,13 +6,15 @@ AgentTower is a standalone Paseo plugin for reviewing tool requests and monitori
 
 ## Use
 
-Open **AgentTower** in the Paseo sidebar or Command Center. Pending requests appear above subscription quotas. Active projects follow with their orchestration diagrams expanded. Projects use one column on narrow layouts, two when there is room, and up to three on wide displays. Active work is grouped under the Paseo agent that started the branch, including when that agent is idle.
+Open **AgentTower** in the Paseo sidebar or Command Center. Active projects follow the subscription quotas with their orchestration diagrams expanded. Projects use one column on narrow layouts, two when there is room, and up to three on wide displays. Active work is grouped under the Paseo agent that started the branch, including when that agent is idle.
 
-**Needs review** lists each pending request with its project and session. Review the tool and arguments, expanding longer requests, then choose **Allow once** or **Deny**. AgentTower refreshes the selected agent and checks that the same turn and request are pending before sending one decision through Paseo. It never applies suggested permission rules. If delivery is uncertain, check the original session. Questions, plans, custom actions, incomplete or oversized requests and some sensitive inputs require **Open session**.
+**Needs review** appears inside each task or subtask with pending requests. For provider-managed subtasks, AgentTower uses an explicit subagent ID to match a running child. Unmatched requests stay with the owning session. Commands open in full. Choose **Allow once** or **Deny** directly on the request card, including for Better Paseo Antigravity commands with recognized single-use actions. If you collapse the details, expand them again to allow the operation.
 
-The queue can show commands, file contents and paths from your sessions. Detection of sensitive values is best effort. Turn off **Show approval requests and decisions** in AgentTower settings to hide the queue on that host, for example before sharing your screen. Decisions and request details go only through the selected Paseo host. Magpie is optional.
+AgentTower refreshes the owning session and checks that the same turn, request and options are pending before sending a decision. It never applies suggested permission rules. Use **Open session** for questions, plans, ambiguous choices, missing or oversized details, sensitive requests or uncertain delivery.
 
-Use **All**, **Working** or **Awaiting** and search by project, agent, provider or model. Filters leave the review queue visible. **This turn** measures time since the reported start of the current turn, including time waiting for input.
+Requests can show commands, file contents and paths. Detection of sensitive values is best effort. Turn off **Show approval requests and decisions** in AgentTower settings to hide these details and buttons before sharing your screen. Decisions and request details go only through the selected Paseo host. Magpie is optional.
+
+Use **Awaiting** to find tasks with pending requests. **All**, **Working** and search by project, agent, provider or model also filter the requests with their tasks. **This turn** measures time since the reported start of the current turn, including time waiting for input.
 
 Working sessions and permission requests keep a project visible. An agent stopped by an error drops out of Active. A successful response can remain visible for eight seconds. Old gateway requests cannot keep a stopped session active.
 

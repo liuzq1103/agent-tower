@@ -4,7 +4,7 @@ import { Loading, ScrollView, SidebarRow } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, Switch, Text, TextInput, View } from "react-native";
-import { filterActivity, reviewItems, type ActivityFilter } from "../shared/tower-review";
+import { filterActivity, taskReviews, type ActivityFilter, type ReviewItem } from "../shared/tower-review";
 import { ReviewQueue } from "./ReviewQueue";
 import { agentActivity, type DashboardAgent } from "../shared/agent-tree";
 import { activeRows, isInFlight, orchestrationGroups, projectColumns, towerCallsRpc, type TowerCall } from "../shared/tower-calls";
@@ -18,7 +18,9 @@ export const TOWER_SCREEN_ID = "tower-active";
 type ProjectSection = { name: string; agents: DashboardAgent[] };
 type ActivityRow = { agent: DashboardAgent; parent?: DashboardAgent; calls: TowerCall[] };
 
-function ProjectCard({ project, rows, width, colors, compact, showGateway, animate, open, hostId, now }: {
+function ProjectCard({ project, rows, width, colors, compact, showGateway, animate, open, hostId, now, reviews, refresh }: {
+  reviews?: Map<string, ReviewItem[]>;
+  refresh: () => void;
   now: number;
   hostId: string;
   project: ProjectSection;
@@ -83,7 +85,10 @@ function ProjectCard({ project, rows, width, colors, compact, showGateway, anima
                   <View style={{ flex: 1, minWidth: 0, paddingTop: delegates && (!wide || index) ? 9 : 0 }}>
                     <AgentActivityRow hostId={hostId} agent={agent} now={now} parent={parent?.id === leader.id ? undefined : parent}
                       shownCalls={calls} colors={colors} showGateway={showGateway} animate={animate}
-                      split={(width ?? 0) >= (delegates ? 960 : 760)} open={open} />
+                      split={(width ?? 0) >= (delegates ? 960 : 760)} open={open}>
+                      {reviews?.has(agent.id) ? <ReviewQueue items={reviews.get(agent.id)!} colors={colors}
+                        context={agentLabel(agent)} refresh={refresh} /> : null}
+                    </AgentActivityRow>
                   </View>
                 </View>
               ))}
@@ -158,13 +163,16 @@ function TowerScreenContent({ theme, host, layout, navigation, openSettings, dat
     for (const agent of data.dashboardAgents) byWorkspace.get(agent.workspaceId ?? "")?.agents.push(agent);
     return [...projects].sort(([, a], [, b]) => a.name.localeCompare(b.name));
   }, [data.projects.data, data.workspaces.data, data.dashboardAgents]);
-  const reviews = useMemo(() => !config.showApprovals || settings.status !== "ready" ? [] :
-    sections.flatMap(([, project]) => project.agents.flatMap(agent =>
-      reviewItems(agent).map(item => ({ ...item, project: project.name })))), [sections, config.showApprovals, settings.status]);
-  const active = useMemo(() => sections.flatMap(([id, project]) => {
-    const rows = activeRows(project.agents, byAgent, now);
-    return rows.length ? [{ id, project, rows }] : [];
-  }), [sections, byAgent, now]);
+  const showApprovals = config.showApprovals && settings.status === "ready";
+  const tasks = useMemo(() => sections.map(([id, project]) => {
+    if (!showApprovals) return { id, project, reviews: undefined };
+    const { agents, items } = taskReviews(project.agents);
+    return { id, project: { ...project, agents }, reviews: items };
+  }), [sections, showApprovals]);
+  const active = useMemo(() => tasks.flatMap(section => {
+    const rows = activeRows(section.project.agents, byAgent, now);
+    return rows.length ? [{ ...section, rows }] : [];
+  }), [tasks, byAgent, now]);
   const rows = active.flatMap(section => section.rows);
   const filters = [
     ["all", t("screen.filterAll", { count: rows.length })],
@@ -208,7 +216,6 @@ function TowerScreenContent({ theme, host, layout, navigation, openSettings, dat
           </Pressable>
         </View>
       </View>
-      {!loading && !error ? <ReviewQueue items={reviews} colors={colors} open={open} refresh={data.agents.refetch} /> : null}
       <SubscriptionQuotas hostId={host.id} config={config} settings={settings} colors={colors} compact={layout.compact} />
       {settings.saveError || settings.status === "invalid" || settings.status === "error" ? (
         <Text accessibilityRole="alert" style={{ color: colors.statusDanger, fontSize: 12 }}>{t("tower.settingsError")}</Text>
@@ -248,8 +255,9 @@ function TowerScreenContent({ theme, host, layout, navigation, openSettings, dat
       </Text> : null}
       <View onLayout={({ nativeEvent }) => setWidth(nativeEvent.layout.width)}
         style={{ alignSelf: "stretch", flexDirection: "row", flexWrap: "wrap", alignItems: "flex-start", gap }}>
-        {!loading && !error ? visible.map(({ id, project, rows }) => (
-          <ProjectCard key={id} hostId={host.id} project={project} rows={rows} now={now} width={cardWidth} colors={colors}
+        {!loading && !error ? visible.map(({ id, project, rows, reviews }) => (
+          <ProjectCard key={JSON.stringify([host.id, id])} hostId={host.id} project={project} rows={rows} now={now} width={cardWidth} colors={colors}
+            reviews={reviews} refresh={data.agents.refetch}
             compact={layout.compact || columns > 1} showGateway={traceReady} animate={animate} open={open} />
         )) : null}
       </View>

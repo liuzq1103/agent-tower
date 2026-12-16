@@ -14,6 +14,7 @@ import { watchReducedMotion } from "./web";
 
 type Colors = PluginScreenProps["theme"]["colors"];
 const providerLabels: Record<string, string> = {
+  "better-paseo-antigravity": "Antigravity",
   claude: "Claude Code", codex: "Codex", zhipu: "Zhipu GLM", minimax: "MiniMax", gemini: "Gemini",
 };
 
@@ -149,7 +150,8 @@ function ReplyPreview({ agent, calls, colors, hostId }: { agent: DashboardAgent;
   );
 }
 
-export function AgentActivityRow({ agent, parent, shownCalls, colors, showGateway, animate, split, open, hostId, now }: {
+export function AgentActivityRow({ agent, parent, shownCalls, colors, showGateway, animate, split, open, hostId, now, children }: {
+  children?: React.ReactNode;
   now: number;
   hostId: string;
   agent: DashboardAgent;
@@ -209,6 +211,7 @@ export function AgentActivityRow({ agent, parent, shownCalls, colors, showGatewa
         </View>
         <View style={{ flex: split ? 1.25 : undefined, minWidth: 0, gap: 9 }}>{routes}</View>
       </View>
+      {children}
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 16, alignItems: "center", minHeight: 26 }}>
         {!agent.subagent ? <Pressable accessibilityRole="button" accessibilityState={{ expanded: preview }} onPress={() => setPreview((value) => !value)}>
           <Text style={{ color: colors.foregroundMuted, fontSize: 12, paddingVertical: 4 }}>{t(preview ? "tower.hideReply" : "tower.showReply")}</Text>

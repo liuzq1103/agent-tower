@@ -15,7 +15,7 @@ const record = (value: unknown): Record<string, unknown> | null => value !== nul
 const nullableText = (value: unknown): string | null => typeof value === "string" ? value : null;
 const statusOf = (value: unknown): ProviderSubagent["status"] => value === "running" || value === "failed" || value === "canceled" ? value : "completed";
 const keyOf = (agent: ProviderSubagent) => `${agent.parentAgentId}:${agent.id}`;
-const dashboardId = (parentAgentId: string, id: string) => `subagent:${parentAgentId}:${id}`;
+export const dashboardId = (parentAgentId: string, id: string) => `subagent:${parentAgentId}:${id}`;
 
 /** Tool-call history is a fallback until live sub-agent updates arrive. */
 export function subagentsFromTimeline(parentAgentId: string, entries: readonly unknown[]): ProviderSubagent[] {

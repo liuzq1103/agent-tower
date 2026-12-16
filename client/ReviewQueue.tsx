@@ -3,19 +3,18 @@ import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { respondOnce, type Decision, type ReviewItem } from "../shared/tower-review";
 import { useTowerTranslation } from "./i18n";
-import { agentLabel } from "./ProjectActivity";
 
 type QueueProps = {
-  items: (ReviewItem & { project: string })[];
+  items: ReviewItem[];
   colors: PluginScreenProps["theme"]["colors"];
-  open?: (id: string) => void;
+  context: string;
   refresh: () => void;
 };
 
-function RequestCard({ item, colors, open, refresh }: Omit<QueueProps, "items"> & { item: QueueProps["items"][number] }) {
+function RequestCard({ item, colors, context, refresh }: Omit<QueueProps, "items"> & { item: ReviewItem }) {
   const { t } = useTowerTranslation();
   const paseo = usePaseo();
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(true);
   const [state, setState] = useState<"ready" | "sending" | "sent" | "stale" | "failed">("ready");
   const locked = useRef(false);
   const active = useRef(true);
@@ -45,19 +44,17 @@ function RequestCard({ item, colors, open, refresh }: Omit<QueueProps, "items"> 
     }
   };
   const short = item.details.length <= 200 && item.details.split("\n").length <= 4;
-  const visible = expanded || short;
-  const context = [item.project, agentLabel(item.agent), item.agent.provider].join("  ·  ");
   const feedback = { sending: "tower.sending", sent: "tower.sent", stale: "tower.staleRequest", failed: "tower.unconfirmed" } as const;
   return (
-    <View style={{ gap: 8, padding: 12, borderRadius: 10, backgroundColor: colors.surface1, borderWidth: 1, borderColor: colors.border }}>
-      <Text style={{ fontSize: 12, color: colors.foregroundMuted }}>{context}</Text>
-      <Text style={{ fontSize: 14, color: colors.foreground, fontWeight: "700" }}>
+    <View style={{ gap: 6, padding: 10, borderRadius: 8, backgroundColor: colors.surface1 }}>
+      <Text style={{ fontSize: 13, color: colors.foreground, fontWeight: "700" }}>
         {item.name || t("tower.awaitingLabel")}
       </Text>
       {item.description ? <Text style={{ fontSize: 13, color: colors.foreground }}>{item.description}</Text> : null}
-      {item.actionable && visible ? (
-        <View style={{ padding: 10, backgroundColor: colors.surface0, borderRadius: 7 }}>
-          <Text selectable style={{ fontSize: 13, lineHeight: 19, color: colors.foreground }}>{item.details}</Text>
+      {item.actionable ? (
+        <View style={{ padding: 8, backgroundColor: colors.surface0, borderRadius: 6 }}>
+          <Text selectable numberOfLines={expanded || short ? undefined : 4}
+            style={{ fontSize: 13, lineHeight: 19, color: colors.foreground }}>{item.details}</Text>
         </View>
       ) : null}
       {!item.actionable || state !== "ready" ? (
@@ -66,13 +63,8 @@ function RequestCard({ item, colors, open, refresh }: Omit<QueueProps, "items"> 
         </Text>
       ) : null}
       <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
-        {item.actionable && !short ? (
-          <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => setExpanded(value => !value)}
-            style={{ paddingVertical: 9 }}>
-            <Text style={{ color: colors.accent, fontSize: 13 }}>{t(expanded ? "tower.hideDetails" : "tower.reviewDetails")}</Text>
-          </Pressable>
-        ) : null}
-        {item.actionable && visible && state === "ready" ? (["allow", "deny"] as const).map(decision => {
+        {item.actionable && state === "ready" ? (["allow", "deny"] as const).map(decision => {
+          if (decision === "allow" && !short && !expanded) return null;
           const label = t(decision === "allow" ? "tower.allowOnce" : "tower.deny");
           return (
             <Pressable key={decision} accessibilityRole="button" accessibilityLabel={`${label} · ${context} · ${item.name}`}
@@ -82,9 +74,12 @@ function RequestCard({ item, colors, open, refresh }: Omit<QueueProps, "items"> 
             </Pressable>
           );
         }) : null}
-        {open ? <Pressable accessibilityRole="button" onPress={() => open(item.agent.id)} style={{ paddingVertical: 10, marginLeft: "auto" }}>
-          <Text style={{ color: colors.accent, fontSize: 13 }}>{t("tower.openSession")} ↗</Text>
-        </Pressable> : null}
+        {item.actionable && !short ? (
+          <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => setExpanded(value => !value)}
+            style={{ paddingVertical: 9 }}>
+            <Text style={{ color: colors.accent, fontSize: 13 }}>{t(expanded ? "tower.hideDetails" : "tower.reviewDetails")}</Text>
+          </Pressable>
+        ) : null}
       </View>
     </View>
   );
@@ -97,11 +92,11 @@ export function ReviewQueue({ items, ...props }: QueueProps) {
     <View style={{ gap: 8 }}>
       <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
         <View style={{ backgroundColor: props.colors.statusWarning, width: 4, height: 16, borderRadius: 2 }} />
-        <Text accessibilityRole="header" style={{ color: props.colors.foreground, fontSize: 16, fontWeight: "700" }}>{t("tower.reviewQueue")}</Text>
+        <Text accessibilityRole="header" style={{ color: props.colors.foreground, fontSize: 13, fontWeight: "700" }}>{t("tower.reviewQueue")}</Text>
         <Text accessibilityLiveRegion="polite" style={{ color: props.colors.statusWarning, fontWeight: "700" }}>{items.length}</Text>
       </View>
       {items.map((item, index) => <RequestCard {...props} item={item}
-        key={JSON.stringify([item.agent.id, item.agent.activeTurn?.turnId, item.requestId, item.actionable ? null : index])} />)}
+        key={item.actionable ? item.identity : `fallback-${index}`} />)}
     </View>
   );
 }

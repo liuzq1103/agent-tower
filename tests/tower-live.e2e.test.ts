@@ -41,6 +41,9 @@ describe.skipIf(!url)("installed AgentTower", () => {
     expect(plugin?.clientBundle).toContain("tower.editCards");
     expect(plugin?.clientBundle).toContain("tower.allowOnce");
     expect(plugin?.clientBundle).toContain("respondToPermission");
+    expect(plugin?.clientBundle).toContain("selectedActionId");
+    expect(plugin?.clientBundle).toContain("better-paseo-antigravity");
+    expect(plugin?.clientBundle).toContain("CommandLine");
     expect(plugin?.clientBundle).toContain("tower.searchActivity");
     expect(plugin?.clientBundle.match(/\.addScreen\(/g)).toHaveLength(1);
     expect(plugin?.clientBundle.match(/\.addSettingsScreen\(/g)).toHaveLength(1);

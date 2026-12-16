@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { reviewItems, respondOnce, filterActivity, elapsedTurn } from "../shared/tower-review";
+import { reviewItems, respondOnce, filterActivity, elapsedTurn, taskReviews } from "../shared/tower-review";
+import { agentActivity } from "../shared/agent-tree";
 import type { DashboardAgent } from "../shared/agent-tree";
 
 const request = {
@@ -17,7 +18,87 @@ const handle = (current: DashboardAgent | null) => ({
   respondToPermission: vi.fn(async () => {}),
 });
 
-describe("AgentTower review queue", () => {
+const command = "Write-Output (47+15)";
+const acp = {
+  id: "permission:run", provider: "better-paseo-antigravity", kind: "tool", name: "run_command", title: command,
+  input: { CommandLine: command, WaitMsBeforeAsync: 500, toolSummary: "Arithmetic" },
+  detail: { type: "shell", command },
+  actions: [{ id: "deny", label: "Deny", behavior: "deny" }, { id: "allow", label: "Allow", behavior: "allow" }],
+};
+const gravity = { ...agent, provider: acp.provider, pendingPermissions: [acp] };
+
+describe("AgentTower task reviews", () => {
+  it("sends the exact Antigravity single-use action and shows the command once", async () => {
+    const row = reviewItems(gravity)[0]!;
+    expect(row.name).toBe("run_command");
+    expect(row.details.split(command)).toHaveLength(2);
+    for (const behavior of ["allow", "deny"] as const) {
+      const api = handle(gravity);
+      expect(await respondOnce(api, row, behavior)).toBe("sent");
+      expect(api.respondToPermission).toHaveBeenCalledWith({ requestId: acp.id, response: { behavior, selectedActionId: behavior } });
+    }
+  });
+
+  it("distinguishes explicit one-time actions from persistent choices and changed options", async () => {
+    const actions = [
+      { id: "allow_always", label: "Always allow", behavior: "allow" },
+      { id: "reject_once", label: "Reject once", behavior: "deny" },
+      { id: "allow_once", label: "Allow once", behavior: "allow" },
+    ];
+    const current = { ...gravity, pendingPermissions: [{ ...acp, actions, input: {} }] };
+    const row = reviewItems(current)[0]!;
+    expect(row.details).toBe(command);
+    const api = handle(current);
+    expect(await respondOnce(api, row, "deny")).toBe("sent");
+    expect(api.respondToPermission).toHaveBeenCalledWith({ requestId: acp.id, response: { behavior: "deny", selectedActionId: "reject_once" } });
+    expect(await respondOnce(handle(gravity), row, "allow")).toBe("stale");
+    for (const invalid of [actions.slice(0, 2), [...actions, actions[2]], [...actions, { ...actions[2], id: "yes" }],
+      [{ ...acp.actions[1], label: "Always allow" }, acp.actions[0]], [{ ...acp.actions[0], intent: "dismiss" }, acp.actions[1]]]) {
+      expect(reviewItems({ ...gravity, pendingPermissions: [{ ...acp, actions: invalid }] })[0]?.actionable).toBe(false);
+    }
+  });
+
+  it("keeps independent child sessions separate and resolves nested provider requests via their actual owner", async () => {
+    const child = { ...agent, id: "two", parentAgentId: agent.id };
+    const nested = { ...agent, id: "subagent:one:deep", subagent: true as const, parentAgentId: "subagent:one:worker", pendingPermissions: [] };
+    const parent = { ...agent, pendingPermissions: [{ ...request, metadata: { subagentId: "deep" } }] };
+    const result = taskReviews([parent, child, nested]);
+    expect(result.agents.map(agentActivity)).toEqual(["working", "awaiting", "awaiting"]);
+    expect(result.items.has(parent.id)).toBe(false);
+    expect(result.items.get(child.id)?.[0]?.agent.id).toBe(child.id);
+    const row = result.items.get(nested.id)![0]!;
+    expect(row.agent.id).toBe(parent.id);
+    expect(await respondOnce(handle(child), row, "allow")).toBe("stale");
+    expect(await respondOnce(handle(parent), row, "allow")).toBe("sent");
+    expect(taskReviews([parent]).items.get(parent.id)).toHaveLength(1);
+    expect(taskReviews([parent, { ...nested, status: "idle" }]).items.get(parent.id)).toHaveLength(1);
+    expect(taskReviews([parent, { ...nested, workspaceId: "other" }]).items.get(parent.id)).toHaveLength(1);
+    const mixed = { ...parent, pendingPermissions: [...parent.pendingPermissions, { ...request, id: "local" }] };
+    const both = taskReviews([mixed, nested]);
+    expect(both.items.get(parent.id)?.map(item => item.requestId)).toEqual(["local"]);
+    expect(both.items.get(nested.id)?.map(item => item.requestId)).toEqual([request.id]);
+    expect(both.agents.map(agentActivity)).toEqual(["awaiting", "awaiting"]);
+  });
+
+  it("rejects a changed Antigravity command even with the same tool and action IDs", async () => {
+    const updated = { ...acp, input: { ...acp.input, CommandLine: "Write-Output 9" } };
+    const api = handle({ ...gravity, pendingPermissions: [updated] });
+    expect(await respondOnce(api, reviewItems(gravity)[0]!, "allow")).toBe("stale");
+    expect(api.respondToPermission).not.toHaveBeenCalled();
+  });
+
+  it("does not authorize a title alone or conflicting command fields", () => {
+    for (const changes of [
+      { input: {}, detail: { type: "unknown" } },
+      { input: { toolSummary: "Check results" }, detail: undefined },
+      { detail: { type: "unknown", command: "other command" } },
+      { detail: { type: "shell", command: "other command" } },
+    ]) {
+      const row = reviewItems({ ...gravity, pendingPermissions: [{ ...acp, ...changes }] })[0]!;
+      expect(row.actionable).toBe(false);
+    }
+  });
+
   it("keeps each tool request distinct and never applies suggested rules", async () => {
     const second = { ...request, id: "read-2" };
     const current = { ...agent, pendingPermissions: [request, second] };
