@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { reviewItems, respondOnce, filterActivity, elapsedTurn, taskReviews } from "../shared/tower-review";
+import { reviewItems, respondOnce, filterActivity, elapsedTurn, taskReviews, compactReview } from "../shared/tower-review";
 import { agentActivity } from "../shared/agent-tree";
 import type { DashboardAgent } from "../shared/agent-tree";
 
@@ -28,6 +28,12 @@ const acp = {
 const gravity = { ...agent, provider: acp.provider, pendingPermissions: [acp] };
 
 describe("AgentTower task reviews", () => {
+  it("starts long commands, descriptions and fallback titles in compact mode", () => {
+    expect(compactReview(item())).toBe(false);
+    expect(compactReview({ ...item(), details: "line\n".repeat(5) })).toBe(true);
+    expect(compactReview({ ...item(), description: "a".repeat(200) })).toBe(true);
+    expect(compactReview({ name: "a".repeat(201), description: "", details: "" })).toBe(true);
+  });
   it("sends the exact Antigravity single-use action and shows the command once", async () => {
     const row = reviewItems(gravity)[0]!;
     expect(row.name).toBe("run_command");

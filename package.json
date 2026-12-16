@@ -1,6 +1,6 @@
 {
   "name": "@liuzq1103/agent-tower",
-  "version": "0.0.5",
+  "version": "0.0.6",
   "license": "MIT",
   "description": "Review tool requests, approve or deny individual actions, and monitor active agents, model routes and quotas in Paseo.",
   "repository": {
@@ -33,6 +33,7 @@
     "shared/tower-calls.ts",
     "shared/tower-pages.ts",
     "shared/tower-review.ts",
+    "shared/tower-resume.ts",
     "shared/tower-routing.ts",
     "shared/tower-settings.ts",
     "shared/tower-usage.ts"

@@ -35,7 +35,7 @@ const quotaSourceSchema = z.object({ status, quotas: z.array(quotaSchema) });
 
 export const towerSubscriptionsRpc = defineRpc({
   name: "tower.subscriptions.read",
-  input: z.object({}),
+  input: z.object({ forceRefresh: z.boolean().optional() }),
   output: z.object({
     layoutSeed: z.string().optional(),
     native: quotaSourceSchema,

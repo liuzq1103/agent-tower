@@ -1,3 +1,5 @@
+import type { QuotaStop } from "./tower-resume";
+
 export const LABEL = "workspace-agents";
 
 /** Label Paseo puts on an agent started by another agent; the snapshot has no parent field. */
@@ -11,6 +13,8 @@ export interface DashboardAgent {
   model?: string | null;
   title?: string | null;
   status: string;
+  quotaStop?: QuotaStop;
+  lastUserMessageAt?: string | null;
   activeTurn?: { turnId: string; startedAt: string | null } | null;
   currentModeId?: string | null;
   thinkingOptionId?: string | null;
@@ -93,7 +97,9 @@ function awaitsAnswer(agent: DashboardAgent): boolean {
 }
 
 export function agentActivity(agent: DashboardAgent): "working" | "awaiting" | "idle" {
-  if (isHidden(agent) || agent.status === "error") return "idle";
+  if (isHidden(agent)) return "idle";
+  if (agent.quotaStop) return "awaiting";
+  if (agent.status === "error") return "idle";
   if (awaitsAnswer(agent)) return "awaiting";
   if (agent.status === "running") return "working";
   return "idle";

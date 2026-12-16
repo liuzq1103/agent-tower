@@ -6,6 +6,7 @@ import { defaultTowerSettings, towerSettings } from "./shared/tower-settings";
 import { towerSubscriptionsRpc } from "./shared/tower-usage";
 import { createCallsReader } from "./server/tower-calls";
 import { towerCallsRpc } from "./shared/tower-calls";
+import { registerResumes } from "./server/tower-resume";
 
 export default function contribute(server: PluginServerContext) {
   const settings = server.registerSettings(towerSettings);
@@ -16,13 +17,13 @@ export default function contribute(server: PluginServerContext) {
     const state = await settings.read();
     return readRouting(paseo, state.status === "ready" ? state.values : defaultTowerSettings);
   });
-  server.handle(towerSubscriptionsRpc, async (_input, { paseo }) => {
+  server.handle(towerSubscriptionsRpc, async ({ forceRefresh }, { paseo }) => {
     const state = await settings.read();
-    return readSubscriptions(paseo, state.status === "ready" ? state.values : defaultTowerSettings);
+    return readSubscriptions(paseo, state.status === "ready" ? state.values : defaultTowerSettings, forceRefresh);
   });
   server.handle(towerCallsRpc, async (_input, { paseo }) => {
     const state = await settings.read();
     return readCalls(paseo, state.status === "ready" ? state.values : defaultTowerSettings);
   });
-  return () => {};
+  return registerResumes(server);
 }

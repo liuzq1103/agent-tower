@@ -192,9 +192,9 @@ it("merges the MiniMax four-hour reading into the general interval only in auto 
     layoutId: both.native.quotas[0]?.layoutId,
     windows: [
       { label: "4h", remainingPct: 0, source: "Magpie" },
-      { label: "general · Weekly", remainingPct: 100 },
+      { label: "general · 7d", remainingPct: 100 },
       { label: "video · Interval", remainingPct: 100 },
-      { label: "video · Weekly", remainingPct: 100 },
+      { label: "video · 7d", remainingPct: 100 },
     ],
   }]);
 });
@@ -206,6 +206,56 @@ it("uses the product name and keeps the card identifier across visibility change
   const initial = await createSubscriptionReader()(paseo, defaultTowerSettings);
   const masked = await createSubscriptionReader()(paseo, { ...defaultTowerSettings, quotaLayoutSeed: initial.layoutSeed, showAccountNames: false });
   expect(masked.native.quotas[0]).toMatchObject({ label: "Antigravity", layoutId: initial.native.quotas[0]?.layoutId });
+});
+
+it("shows each Antigravity model's 5h above its 7d for the original agy labels", async () => {
+  const labels = ["Gemini · Weekly", "Gemini · 5h", "Claude and GPT · Weekly", "Claude and GPT · 5h"];
+  const paseo = { providers: { listUsage: async () => ({ fetchedAt: timestamp, providers: [{
+    providerId: "better-paseo-antigravity", displayName: "Better Paseo Antigravity", status: "available",
+    windows: labels.map((label, index) => ({ id: String(index), label, remainingPct: index })),
+  }] }) } } as unknown as Paseo;
+  const result = await createSubscriptionReader()(paseo, defaultTowerSettings);
+  expect(result.native.quotas[0]?.windows).toMatchObject([
+    { label: "Gemini · 5h", remainingPct: 1 }, { label: "Gemini · 7d", remainingPct: 0 },
+    { label: "Claude and GPT · 5h", remainingPct: 3 }, { label: "Claude and GPT · 7d", remainingPct: 2 },
+  ]);
+});
+
+it("orders agy windows within each model group and preserves unknown and repeated windows", async () => {
+  const labels = [
+    "Gemini · Weekly", "Claude and GPT · Weekly", "Gemini · Other", "Gemini · 5h", "Gemini · Bonus",
+    "Claude and GPT · 5h · Disabled", "Gemini · 5h", "Gemini · Daily",
+  ];
+  const paseo = { providers: { listUsage: async () => ({ fetchedAt: timestamp, providers: [{
+    providerId: "better-paseo-antigravity", displayName: "Better Paseo Antigravity", status: "available",
+    windows: labels.map((label, index) => ({ id: String(index), label, remainingPct: index })),
+  }] }) } } as unknown as Paseo;
+  const read = createSubscriptionReader(gateway({
+    "/v1/magpie/quotas?kept=1": { data: [{
+      provider: "agy", windows: ["Gemini wk", "Gemini 5h", "Gemini 4 hours"].map((name) => ({ name, remaining: 10 })),
+    }] },
+  }));
+  const result = await read(paseo, { ...defaultTowerSettings, quotaSource: "both" });
+  expect(result.native.quotas[0]?.windows.map(({ remainingPct }) => remainingPct)).toEqual([3, 6, 7, 0, 2, 4, 5, 1]);
+  expect(result.magpie.quotas[0]?.windows.map(({ label }) => label)).toEqual(["Gemini 4 hours", "Gemini 5h", "Gemini 7d"]);
+});
+
+it("sorts windows added by automatic merging without reordering the cached gateway response", async () => {
+  const paseo = { providers: { listUsage: async () => ({ fetchedAt: timestamp, providers: [{
+    providerId: "codex", displayName: "Codex (demo@example.com)", status: "available",
+    windows: [{ id: "week", label: "Weekly", remainingPct: 50 }],
+  }] }) } } as unknown as Paseo;
+  const read = createSubscriptionReader(gateway({
+    "/v1/magpie/quotas?kept=1": { data: [{
+      provider: "codex", user: "demo@example.com", windows: [{ name: "Monthly", remaining: 40 }, { name: "5h", remaining: 30 }],
+    }] },
+  }));
+  const result = await read(paseo, { ...defaultTowerSettings, magpieEnabled: true });
+  expect(result.native.quotas[0]?.windows).toMatchObject([
+    { label: "5h", source: "Magpie" }, { label: "7d", source: "Paseo" }, { label: "Monthly", source: "Magpie" },
+  ]);
+  const separate = await read(paseo, { ...defaultTowerSettings, quotaSource: "magpie" });
+  expect(separate.magpie.quotas[0]?.windows.map(({ label }) => label)).toEqual(["5h", "Monthly"]);
 });
 
 it("reads only the selected source and keeps Paseo and Magpie cards separate in both mode", async () => {
@@ -248,7 +298,7 @@ it("normalizes external percentage and balance data with a credential-free GET",
   const settings = { ...defaultTowerSettings, quotaSource: "external" as const, externalQuotaFeed: "http://127.0.0.1:8792/quotas" };
   const result = await read(paseo, settings);
   expect(result.external.quotas).toMatchObject([{
-    label: "Example", accountName: "demo", windows: [{ label: "7d", remainingPct: 70 }, { label: "24h", remainingPct: 0 }],
+    label: "Example", accountName: "demo", windows: [{ label: "24h", remainingPct: 0 }, { label: "7d", remainingPct: 70 }],
     balances: [{ remaining: 12.5, unit: "credits" }],
   }]);
   expect(result.magpie.status).toBe("off");
@@ -259,4 +309,66 @@ it("normalizes external percentage and balance data with a credential-free GET",
   expect(await read(paseo, { ...settings, externalQuotaFeed: "http://example.org/quotas" }))
     .toMatchObject({ external: { status: "off", quotas: [] } });
   expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+describe("manual subscription refresh", () => {
+  const settings = { ...defaultTowerSettings, magpieEnabled: true, externalQuotaFeed: "http://127.0.0.1:8792/quotas" };
+
+  it("bypasses both caches, asks Paseo for a fresh report and reuses the new results on the next poll", async () => {
+    expect(towerSubscriptionsRpc.input.parse({})).toEqual({});
+    expect(towerSubscriptionsRpc.input.safeParse({ forceRefresh: "true" }).success).toBe(false);
+    const { forceRefresh } = towerSubscriptionsRpc.input.parse({ forceRefresh: true });
+    const fixture = fixturePaseo();
+    const paseo = fixture as unknown as Paseo;
+    let remaining = 80;
+    const fetcher = vi.fn<typeof fetch>(async () => Response.json({ data: [{
+      provider: "agy", windows: [{ name: "5h", remaining }],
+    }] }));
+    const read = createSubscriptionReader(fetcher);
+    await read(paseo, settings);
+    remaining = 10;
+    expect((await read(paseo, settings)).magpie.quotas[0]?.windows[0]?.remainingPct).toBe(80);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    const fresh = await read(paseo, settings, forceRefresh);
+    expect(fixture.providers.listUsage).toHaveBeenLastCalledWith(expect.objectContaining({ forceRefresh: true }));
+    for (const source of [fresh.magpie, fresh.external]) expect(source.quotas[0]?.windows[0]?.remainingPct).toBe(10);
+    for (const [url, init] of fetcher.mock.calls.slice(2)) {
+      expect(new URL(String(url)).search).toBe(new URL(String(url)).port === "3425" ? "?kept=1" : "");
+      expect(init).toMatchObject({ method: "GET", cache: "no-store", credentials: "omit", redirect: "error" });
+    }
+    expect(await read(paseo, settings)).toEqual(fresh);
+    expect(fetcher).toHaveBeenCalledTimes(4);
+    expect(fixture.providers.listUsage).toHaveBeenLastCalledWith();
+  });
+
+  it("does not let an older in-flight poll evict a successful manual refresh", async () => {
+    const paseo = fixturePaseo() as unknown as Paseo;
+    let finishPoll!: (response: Response) => void;
+    const poll = new Promise<Response>((resolve) => { finishPoll = resolve; });
+    const fetcher = gateway().mockReturnValueOnce(poll);
+    const read = createSubscriptionReader(fetcher);
+    const magpieOnly = { ...settings, quotaSource: "magpie" as const };
+    const pending = read(paseo, magpieOnly);
+    const refresh = read(paseo, magpieOnly, true);
+    finishPoll(new Response(null, { status: 503 }));
+    expect((await pending).magpie.status).toBe("error");
+    const fresh = await refresh;
+    expect(fresh.magpie.status).toBe("available");
+    expect(await read(paseo, magpieOnly)).toEqual(fresh);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it("coalesces concurrent manual reads and releases the cache after failure", async () => {
+    const fixture = fixturePaseo();
+    const paseo = fixture as unknown as Paseo;
+    const fetcher = gateway().mockRejectedValueOnce(new Error("offline"));
+    const read = createSubscriptionReader(fetcher);
+    const magpieOnly = { ...settings, quotaSource: "magpie" as const };
+    const results = await Promise.all([read(paseo, magpieOnly, true), read(paseo, magpieOnly, true)]);
+    expect(results.map(({ magpie }) => magpie.status)).toEqual(["error", "error"]);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect((await read(paseo, magpieOnly)).magpie.status).toBe("available");
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fixture.providers.listUsage).not.toHaveBeenCalled();
+  });
 });

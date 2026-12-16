@@ -2,15 +2,20 @@ import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useRpc, useSettings } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import { arrangeQuotas, saveQuotaLayout } from "../shared/quota-layout";
 import { towerSettings, type TowerSettings } from "../shared/tower-settings";
-import { towerSubscriptionsRpc, type TowerQuota } from "../shared/tower-usage";
+import { towerSubscriptionsRpc, type TowerQuota, type TowerSubscriptions } from "../shared/tower-usage";
 import { useTowerTranslation } from "./i18n";
 import { QuotaSourceOptions } from "./TowerSettings";
 
 type Colors = PluginScreenProps["theme"]["colors"];
+
+function quotaError(data: TowerSubscriptions) {
+  return [data.native, data.magpie, data.external].some((source) =>
+    source.status === "error" || source.quotas.some((quota) => quota.status === "error"));
+}
 
 function QuotaEditor({ cards, colors, save, cancel, saving, showNames }: {
   cards: ReturnType<typeof arrangeQuotas>;
@@ -162,15 +167,37 @@ export function SubscriptionQuotas({ hostId, config, settings, colors, compact }
   const read = useRpc(towerSubscriptionsRpc);
   const [width, setWidth] = useState(0);
   const [editing, setEditing] = useState<string | null>(null);
+  const refreshing = useRef<{ hostId: string; revision: string } | null>(null);
+  const revision = settings.status === "ready" ? settings.revision : null;
+  const manualRefresh = () => refreshing.current?.hostId === hostId && refreshing.current.revision === revision;
   const query = useQuery({
-    queryKey: ["agent-tower", "subscriptions", hostId, settings.status === "ready" ? settings.revision : null],
-    queryFn: () => read({}),
+    queryKey: ["agent-tower", "subscriptions", hostId, revision],
+    queryFn: async () => {
+      const result = await read(manualRefresh() ? { forceRefresh: true } : {});
+      if (quotaError(result) && ![result.native, result.magpie, result.external].some((source) =>
+        source.quotas.some((quota) => quota.status === "available"))) {
+        throw new Error("Quota sources unavailable");
+      }
+      return result;
+    },
     enabled: settings.status === "ready",
+    networkMode: "always",
     gcTime: 0,
     staleTime: 60_000,
     refetchInterval: settings.status === "ready" && editing === settings.revision ? false : 60_000,
     retry: false,
   });
+  const refreshDisabled = settings.status !== "ready" || settings.saving || editing === revision || query.isFetching;
+  const refresh = async () => {
+    if (refreshDisabled || manualRefresh() || revision === null) return;
+    const request = { hostId, revision };
+    refreshing.current = request;
+    try {
+      await query.refetch({ cancelRefetch: false, throwOnError: false });
+    } finally {
+      if (refreshing.current === request) refreshing.current = null;
+    }
+  };
   const data = query.data;
   const native = (data?.native.quotas ?? []).filter((quota) => quota.windows.length || quota.balances.length || quota.plan);
   const magpie = data?.magpie.quotas ?? [];
@@ -181,7 +208,7 @@ export function SubscriptionQuotas({ hostId, config, settings, colors, compact }
     ...external.map((quota) => ({ quota, source: t("tower.externalLabel") })),
   ], config.quotaLayout);
   const needsFeed = config.quotaSource === "external" && !config.externalQuotaFeed;
-  const error = query.isError || [data?.native, data?.magpie, data?.external].some((source) => source?.status === "error");
+  const error = query.isError || (data && quotaError(data));
   const cardWidth = Math.min(390, Math.max(compact ? 244 : 268, Math.floor((width + 10) / Math.max(1, cards.length)) - 10));
   const quotaCards = cards.map(({ key, name, quota, source }) =>
     <QuotaCard key={key} quota={name ? { ...quota, label: name } : quota} source={source} showAccountNames={config.showAccountNames}
@@ -190,10 +217,17 @@ export function SubscriptionQuotas({ hostId, config, settings, colors, compact }
   return (
     <View style={{ gap: 11 }} onLayout={({ nativeEvent }) => setWidth(nativeEvent.layout.width)}>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 12 }}>
         <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 16, fontWeight: "700" }}>
           {t("tower.subscriptions")}
         </Text>
+        <Pressable accessibilityRole="button" accessibilityLabel={t("tower.refreshQuotas")} hitSlop={6}
+          accessibilityState={{ disabled: refreshDisabled, busy: query.isFetching }}
+          disabled={refreshDisabled} onPress={refresh}>
+          <Text style={{ color: refreshDisabled ? colors.foregroundMuted : colors.accent, fontSize: 12 }}>
+            {t(query.isFetching ? "tower.refreshingQuotas" : "tower.refreshQuotas")}
+          </Text>
+        </Pressable>
         {cards.length && settings.status === "ready" && editing !== settings.revision ? <Pressable accessibilityRole="button" hitSlop={6} onPress={() => setEditing(settings.revision)}>
           <Text style={{ color: colors.accent, fontSize: 12 }}>{t("tower.editCards")}</Text>
         </Pressable> : null}
@@ -221,6 +255,7 @@ export function SubscriptionQuotas({ hostId, config, settings, colors, compact }
       {query.isLoading || error || needsFeed || cards.length === 0 ? (
         <Text accessibilityLiveRegion="polite" style={{ color: error ? colors.statusWarning : colors.foregroundMuted, fontSize: 12 }}>
           {t(needsFeed ? "tower.externalMissing" : query.isLoading ? "loading"
+            : query.isError ? "tower.quotaRefreshFailed"
             : error ? (cards.length ? "tower.quotaPartial" : "tower.usageUnavailable") : "tower.quotaEmpty")}
         </Text>
       ) : null}

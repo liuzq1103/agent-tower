@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Pressable, Switch, Text, TextInput, View } from "react-native";
 import { filterActivity, taskReviews, type ActivityFilter, type ReviewItem } from "../shared/tower-review";
 import { ReviewQueue } from "./ReviewQueue";
+import { QuotaResume, useQuotaStops } from "./QuotaResume";
 import { agentActivity, type DashboardAgent } from "../shared/agent-tree";
 import { activeRows, isInFlight, orchestrationGroups, projectColumns, towerCallsRpc, type TowerCall } from "../shared/tower-calls";
 import { useDashboardData } from "./AgentDashboard";
@@ -86,7 +87,8 @@ function ProjectCard({ project, rows, width, colors, compact, showGateway, anima
                     <AgentActivityRow hostId={hostId} agent={agent} now={now} parent={parent?.id === leader.id ? undefined : parent}
                       shownCalls={calls} colors={colors} showGateway={showGateway} animate={animate}
                       split={(width ?? 0) >= (delegates ? 960 : 760)} open={open}>
-                      {reviews?.has(agent.id) ? <ReviewQueue items={reviews.get(agent.id)!} colors={colors}
+                      {agent.quotaStop ? <QuotaResume key={agent.quotaStop.token} stop={agent.quotaStop} hostId={hostId} colors={colors} />
+                        : reviews?.has(agent.id) ? <ReviewQueue items={reviews.get(agent.id)!} colors={colors}
                         context={agentLabel(agent)} refresh={refresh} /> : null}
                     </AgentActivityRow>
                   </View>
@@ -120,6 +122,7 @@ function TowerScreenContent({ theme, host, layout, navigation, openSettings, dat
   const { settings, config, status } = data.routing;
   const animate = useOrchestrationMotion(config.animate);
   const readCalls = useRpc(towerCallsRpc);
+  const { stops, error: resumeError } = useQuotaStops(host.id);
   const trace = useQuery({
     queryKey: ["agent-tower", "calls", host.id, config.magpiePort],
     queryFn: () => readCalls({}),
@@ -160,9 +163,16 @@ function TowerScreenContent({ theme, host, layout, navigation, openSettings, dat
       projects.set(workspace.projectId, project);
       byWorkspace.set(workspace.id, project);
     }
-    for (const agent of data.dashboardAgents) byWorkspace.get(agent.workspaceId ?? "")?.agents.push(agent);
+    for (const agent of data.dashboardAgents) {
+      const stop = stops.get(agent.id);
+      const paused = stop && stop.workspaceId === agent.workspaceId && stop.provider === agent.provider &&
+        stop.model === (agent.model ?? null) && agent.lastUserMessageAt === stop.lastUserMessageAt &&
+        ["idle", "error"].includes(agent.status) && !agent.activeTurn && !agent.pendingPermissions?.length &&
+        agent.attentionReason !== "permission";
+      byWorkspace.get(agent.workspaceId ?? "")?.agents.push(paused ? { ...agent, quotaStop: stop } : agent);
+    }
     return [...projects].sort(([, a], [, b]) => a.name.localeCompare(b.name));
-  }, [data.projects.data, data.workspaces.data, data.dashboardAgents]);
+  }, [data.projects.data, data.workspaces.data, data.dashboardAgents, stops]);
   const showApprovals = config.showApprovals && settings.status === "ready";
   const tasks = useMemo(() => sections.map(([id, project]) => {
     if (!showApprovals) return { id, project, reviews: undefined };
@@ -174,10 +184,12 @@ function TowerScreenContent({ theme, host, layout, navigation, openSettings, dat
     return rows.length ? [{ ...section, rows }] : [];
   }), [tasks, byAgent, now]);
   const rows = active.flatMap(section => section.rows);
+  const limited = rows.filter(row => row.agent.quotaStop).length;
   const filters = [
     ["all", t("screen.filterAll", { count: rows.length })],
     ["working", t("tower.workingCount", { count: rows.filter(row => agentActivity(row.agent) === "working").length })],
     ["awaiting", t("tower.awaitingCount", { count: rows.filter(row => agentActivity(row.agent) === "awaiting").length })],
+    ...limited || filter === "limited" ? [["limited", t("tower.limitedCount", { count: limited })] as const] : [],
   ] as const;
   const visible = active.flatMap(section => {
     const matched = filterActivity(section.rows, section.project.name, filter, search);
@@ -246,6 +258,7 @@ function TowerScreenContent({ theme, host, layout, navigation, openSettings, dat
         </> : null}
       </View>
       {loading ? <Loading /> : null}
+      {resumeError ? <Text accessibilityRole="alert" style={{ color: colors.statusWarning, fontSize: 12 }}>{t("tower.resumeUnavailable")}</Text> : null}
       {error ? <Text accessibilityRole="alert" style={{ color: colors.statusDanger }}>{t("dashboardError")}</Text> : null}
       {config.magpieEnabled && (trace.isError || trace.data?.status === "unavailable") ? (
         <Text style={{ color: colors.statusWarning, fontSize: 12 }}>{t("tower.traceUnavailable")}</Text>

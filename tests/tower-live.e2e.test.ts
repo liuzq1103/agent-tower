@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { towerSettings } from "../shared/tower-settings";
 import { towerRoutingRpc } from "../shared/tower-routing";
 import { towerSubscriptionsRpc } from "../shared/tower-usage";
+import { resumeListRpc } from "../shared/tower-resume";
 import { activeRows, towerCallsRpc } from "../shared/tower-calls";
 import { arrangeQuotas, saveQuotaLayout } from "../shared/quota-layout";
 import { collectPages } from "../shared/tower-pages";
@@ -45,10 +46,25 @@ describe.skipIf(!url)("installed AgentTower", () => {
     expect(plugin?.clientBundle).toContain("better-paseo-antigravity");
     expect(plugin?.clientBundle).toContain("CommandLine");
     expect(plugin?.clientBundle).toContain("tower.searchActivity");
+    expect(plugin?.clientBundle).toContain("tower.resumeOnce");
+    expect(plugin?.clientBundle).toContain("tower.refreshQuotas");
     expect(plugin?.clientBundle.match(/\.addScreen\(/g)).toHaveLength(1);
     expect(plugin?.clientBundle.match(/\.addSettingsScreen\(/g)).toHaveLength(1);
     expect(plugin?.clientBundle).not.toMatch(/\.addWorkspacePanel\(|"tower-team"/);
   });
+
+  it("reads quota stops and refreshes subscriptions without scheduling a resume", async () => {
+    const raw = await invoke(resumeListRpc.name);
+    expect(resumeListRpc.output.parse(raw)).toEqual(raw);
+    const quotas = towerSubscriptionsRpc.output.parse(await invoke(towerSubscriptionsRpc.name, { forceRefresh: true }));
+    for (const card of quotas.native.quotas.filter(card => card.provider === "better-paseo-antigravity")) {
+      const labels = card.windows.map(window => window.label);
+      for (const label of labels.filter(label => label.endsWith("· 7d"))) {
+        const short = labels.indexOf(label.replace(/7d$/, "5h"));
+        if (short !== -1) expect(short).toBeLessThan(labels.indexOf(label));
+      }
+    }
+  }, 30000);
 
   it("excludes stopped errors from real daemon snapshots", async () => {
     const entries = await collectPages((cursor) => client.fetchAgents({ page: { limit: 100, cursor } }));

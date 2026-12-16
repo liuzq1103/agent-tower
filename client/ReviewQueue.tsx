@@ -1,7 +1,7 @@
 import { usePaseo, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { respondOnce, type Decision, type ReviewItem } from "../shared/tower-review";
+import { compactReview, respondOnce, type Decision, type ReviewItem } from "../shared/tower-review";
 import { useTowerTranslation } from "./i18n";
 
 type QueueProps = {
@@ -14,7 +14,7 @@ type QueueProps = {
 function RequestCard({ item, colors, context, refresh }: Omit<QueueProps, "items"> & { item: ReviewItem }) {
   const { t } = useTowerTranslation();
   const paseo = usePaseo();
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(false);
   const [state, setState] = useState<"ready" | "sending" | "sent" | "stale" | "failed">("ready");
   const locked = useRef(false);
   const active = useRef(true);
@@ -43,17 +43,18 @@ function RequestCard({ item, colors, context, refresh }: Omit<QueueProps, "items
       refresh();
     }
   };
-  const short = item.details.length <= 200 && item.details.split("\n").length <= 4;
+  const short = !compactReview(item);
+  const collapsed = !short && !expanded;
   const feedback = { sending: "tower.sending", sent: "tower.sent", stale: "tower.staleRequest", failed: "tower.unconfirmed" } as const;
   return (
     <View style={{ gap: 6, padding: 10, borderRadius: 8, backgroundColor: colors.surface1 }}>
-      <Text style={{ fontSize: 13, color: colors.foreground, fontWeight: "700" }}>
+      <Text numberOfLines={collapsed ? 2 : undefined} style={{ fontSize: 13, color: colors.foreground, fontWeight: "700" }}>
         {item.name || t("tower.awaitingLabel")}
       </Text>
-      {item.description ? <Text style={{ fontSize: 13, color: colors.foreground }}>{item.description}</Text> : null}
+      {item.description ? <Text numberOfLines={collapsed ? 2 : undefined} style={{ fontSize: 13, color: colors.foreground }}>{item.description}</Text> : null}
       {item.actionable ? (
         <View style={{ padding: 8, backgroundColor: colors.surface0, borderRadius: 6 }}>
-          <Text selectable numberOfLines={expanded || short ? undefined : 4}
+          <Text selectable numberOfLines={collapsed ? 4 : undefined}
             style={{ fontSize: 13, lineHeight: 19, color: colors.foreground }}>{item.details}</Text>
         </View>
       ) : null}
@@ -64,7 +65,7 @@ function RequestCard({ item, colors, context, refresh }: Omit<QueueProps, "items
       ) : null}
       <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
         {item.actionable && state === "ready" ? (["allow", "deny"] as const).map(decision => {
-          if (decision === "allow" && !short && !expanded) return null;
+          if (decision === "allow" && collapsed) return null;
           const label = t(decision === "allow" ? "tower.allowOnce" : "tower.deny");
           return (
             <Pressable key={decision} accessibilityRole="button" accessibilityLabel={`${label} · ${context} · ${item.name}`}
@@ -74,7 +75,7 @@ function RequestCard({ item, colors, context, refresh }: Omit<QueueProps, "items
             </Pressable>
           );
         }) : null}
-        {item.actionable && !short ? (
+        {!short ? (
           <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => setExpanded(value => !value)}
             style={{ paddingVertical: 9 }}>
             <Text style={{ color: colors.accent, fontSize: 13 }}>{t(expanded ? "tower.hideDetails" : "tower.reviewDetails")}</Text>

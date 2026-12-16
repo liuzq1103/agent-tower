@@ -183,7 +183,7 @@ export function AgentActivityRow({ agent, parent, shownCalls, colors, showGatewa
       </View>
       <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
         <Text style={{ color: tone, fontSize: 12, fontWeight: "600" }}>
-          {activity === "awaiting" ? t("tower.awaitingLabel") : activity === "working" ? t("tower.workingLabel") : t("tower.returned")}
+          {agent.quotaStop ? t("tower.quotaPaused") : activity === "awaiting" ? t("tower.awaitingLabel") : activity === "working" ? t("tower.workingLabel") : t("tower.returned")}
         </Text>
         {agent.model ? <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{t("tower.configuredRoute")}</Text> : null}
       </View>

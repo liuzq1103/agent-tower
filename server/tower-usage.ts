@@ -1,6 +1,7 @@
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
-import { createHmac, randomBytes } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
+import { orderQuotaWindows } from "../shared/quota-layout";
 import { externalQuotaUrl, type TowerSettings } from "../shared/tower-settings";
 import type { LinkedSession, TowerQuota, TowerSubscriptions, TowerUsage } from "../shared/tower-usage";
 import { mergeSubscriptionQuotas } from "./subscription-merge";
@@ -52,16 +53,17 @@ function quotaWindowLabel(name: string | null | undefined) {
   const safe = label(name) ?? "";
   const hours = /^([45])[-\s]*(?:h|hours?|小时)$/i.exec(safe);
   if (hours) return `${hours[1]}h`;
-  if (/^(?:7\s*(?:d|days?|天)|weekly|每周)$/i.test(safe)) return "7d";
   if (/^(?:24\s*(?:h|hours?|小时)|daily|每日)$/i.test(safe)) return "24h";
-  return safe;
+  return safe.replace(/(^|[·\s])(?:7[-\s]*(?:d|days?|天)|1[-\s]*(?:w|wk|week|周)|weekly|week|wk|每周|周额度)(?=\s*(?:·\s*disabled)?$)/i,
+    (_, prefix: string) => prefix + "7d");
 }
 
-export function nativeAdapter(providers: Pick<Paseo["providers"], "listUsage">, seed = sessionSeed): DataSourceAdapter<TowerUsage["native"]> {
+export function nativeAdapter(providers: Pick<Paseo["providers"], "listUsage">, seed = sessionSeed, forceRefresh = false): DataSourceAdapter<TowerUsage["native"]> {
   return {
     async read() {
       try {
-        const data = await providers.listUsage();
+        const options = forceRefresh ? { requestId: randomUUID(), forceRefresh } : undefined;
+        const data = options ? await providers.listUsage(options) : await providers.listUsage();
         const quotas = data.providers.map((provider, index) => normalizeNative(provider, index, data.fetchedAt, seed));
         return { status: quotas.length ? "available" : "unavailable", quotas };
       } catch {
@@ -195,13 +197,14 @@ function magpieModels(data: unknown): MagpieSource["models"] {
 const noMagpie = (status: "off" | "offline"): MagpieSource => ({ status, quotas: [], models: [], rawSessions: [], sessionCount: null });
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
-async function getQuotaJson(url: URL, fetcher: typeof fetch): Promise<unknown> {
+async function getQuotaJson(url: URL, fetcher: typeof fetch, forceRefresh = false): Promise<unknown> {
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), 3_000);
   try {
     const response = await fetcher(url, {
       method: "GET",
       headers: { accept: "application/json" },
+      ...(forceRefresh && { cache: "no-store" }),
       credentials: "omit",
       redirect: "error",
       signal: abort.signal,
@@ -232,9 +235,9 @@ async function getQuotaJson(url: URL, fetcher: typeof fetch): Promise<unknown> {
   }
 }
 
-export function magpieJson(port: number, fetcher: typeof fetch) {
+export function magpieJson(port: number, fetcher: typeof fetch, forceRefresh = false) {
   const origin = new URL(`http://127.0.0.1:${port}`);
-  return (path: string) => getQuotaJson(new URL(path, origin), fetcher);
+  return (path: string) => getQuotaJson(new URL(path, origin), fetcher, forceRefresh);
 }
 
 const jsonObject = z.record(z.string(), z.unknown());
@@ -282,7 +285,7 @@ function normalizeExternalQuotaFeed(payload: unknown, seed: string): TowerQuota[
 export function createSubscriptionReader(fetcher: typeof fetch = fetch) {
   type Source = TowerSubscriptions["magpie"];
   const off: Source = { status: "off", quotas: [] };
-  const cache = new Map<"magpie" | "external", { key: string; expires: number; reading: Promise<Source> }>();
+  const cache = new Map<"magpie" | "external", { key: string; expires: number; refreshing: boolean; reading: Promise<Source> }>();
   const load = async (read: () => Promise<TowerQuota[]>): Promise<Source> => {
     try {
       const quotas = await read();
@@ -291,42 +294,50 @@ export function createSubscriptionReader(fetcher: typeof fetch = fetch) {
       return { status: "error", quotas: [] };
     }
   };
-  const cached = (source: "magpie" | "external", request: { key: string; read: () => Promise<TowerQuota[]> } | null) => {
+  const cached = (source: "magpie" | "external", forceRefresh: boolean, request: { key: string; read: () => Promise<TowerQuota[]> } | null) => {
     if (!request) {
       cache.delete(source);
       return Promise.resolve(off);
     }
     const { key, read } = request;
     const prior = cache.get(source);
-    if (prior?.key === key && prior.expires > Date.now()) return prior.reading;
-    const reading = load(read);
-    cache.set(source, { key, expires: Date.now() + 60_000, reading });
-    return reading;
+    if (prior?.key === key && (prior.refreshing || (!forceRefresh && prior.expires > Date.now()))) return prior.reading;
+    const entry = { key, expires: Date.now() + 60_000, refreshing: forceRefresh, reading: load(read) };
+    cache.set(source, entry);
+    void entry.reading.then((result) => {
+      entry.refreshing = false;
+      if (result.status === "error" && cache.get(source) === entry) cache.delete(source);
+    });
+    return entry.reading;
   };
-  return async (paseo: Paseo, settings: TowerSettings): Promise<TowerSubscriptions> => {
+  return async (paseo: Paseo, settings: TowerSettings, forceRefresh = false): Promise<TowerSubscriptions> => {
     const mode = settings.quotaSource;
     const seed = settings.quotaLayoutSeed ?? sessionSeed;
     const usePaseo = mode === "auto" || mode === "paseo" || mode === "both";
     const useMagpie = mode === "magpie" || mode === "both" || (mode === "auto" && settings.magpieEnabled);
     const externalUrl = mode === "auto" || mode === "external" ? externalQuotaUrl(settings.externalQuotaFeed) : null;
     const [native, magpie, external] = await Promise.all([
-      usePaseo ? nativeAdapter(paseo.providers, seed).read() : Promise.resolve({ status: "unavailable" as const, quotas: [] }),
-      cached("magpie", useMagpie ? {
+      usePaseo ? nativeAdapter(paseo.providers, seed, forceRefresh).read() : Promise.resolve({ status: "unavailable" as const, quotas: [] }),
+      cached("magpie", forceRefresh, useMagpie ? {
         key: `${seed}:${settings.magpiePort}`,
-        read: async () => magpieQuotas(await magpieJson(settings.magpiePort, fetcher)("/v1/magpie/quotas?kept=1"), true, seed),
+        read: async () => magpieQuotas(await magpieJson(settings.magpiePort, fetcher, forceRefresh)("/v1/magpie/quotas?kept=1"), true, seed),
       } : null),
-      cached("external", externalUrl ? {
+      cached("external", forceRefresh, externalUrl ? {
         key: `${seed}:${externalUrl.href}`,
-        read: async () => normalizeExternalQuotaFeed(await getQuotaJson(externalUrl, fetcher), seed),
+        read: async () => normalizeExternalQuotaFeed(await getQuotaJson(externalUrl, fetcher, forceRefresh), seed),
       } : null),
     ]);
     const merged = mode === "auto" ? mergeSubscriptionQuotas(native.quotas, magpie.quotas) : { native: native.quotas, magpie: magpie.quotas };
-    const names = (cards: TowerQuota[]) => settings.showAccountNames ? cards : cards.map(({ accountName: _name, ...card }) => card);
+    const prepare = (cards: TowerQuota[]) => cards.map(({ accountName, ...card }) => ({
+      ...card,
+      ...(settings.showAccountNames && { accountName }),
+      windows: orderQuotaWindows(card.windows),
+    }));
     return {
       layoutSeed: seed,
-      native: { ...native, quotas: names(merged.native) },
-      magpie: { ...magpie, quotas: names(merged.magpie) },
-      external: { ...external, quotas: names(external.quotas) },
+      native: { ...native, quotas: prepare(merged.native) },
+      magpie: { ...magpie, quotas: prepare(merged.magpie) },
+      external: { ...external, quotas: prepare(external.quotas) },
     };
   };
 }

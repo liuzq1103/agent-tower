@@ -1,14 +1,14 @@
 import { agentActivity, type DashboardAgent } from "./agent-tree";
 import { dashboardId } from "./subagents";
 
-export type ActivityFilter = "all" | "working" | "awaiting";
+export type ActivityFilter = "all" | "working" | "awaiting" | "limited";
 export type Decision = "allow" | "deny";
 type Activity = { agent: DashboardAgent; calls: readonly { model?: string | null; requestedModel?: string | null }[] };
 
 export function filterActivity<Row extends Activity>(rows: Row[], project: string, filter: ActivityFilter, search: string) {
   const query = search.trim().toLowerCase();
   return rows.filter(({ agent, calls }) => {
-    if (filter !== "all" && agentActivity(agent) !== filter) return false;
+    if (filter === "limited" ? !agent.quotaStop : filter !== "all" && agentActivity(agent) !== filter) return false;
     return !query || [project, agent.title, agent.labels.role, agent.provider, agent.model,
       ...calls.flatMap(call => [call.model, call.requestedModel])].some(value => value?.toLowerCase().includes(query));
   });
@@ -73,7 +73,7 @@ function requestDetails(request: Record<string, unknown>) {
 }
 
 export function reviewItems(agent: DashboardAgent) {
-  if (agent.subagent || agentActivity(agent) !== "awaiting") return [];
+  if (agent.subagent || agent.quotaStop || agentActivity(agent) !== "awaiting") return [];
   const requests = agent.pendingPermissions?.length ? agent.pendingPermissions.map(record) : [record(null)];
   return requests.map(request => {
     const requestId = text(request.id);
@@ -100,6 +100,11 @@ export function reviewItems(agent: DashboardAgent) {
 }
 
 export type ReviewItem = ReturnType<typeof reviewItems>[number];
+
+export function compactReview(item: Pick<ReviewItem, "name" | "description" | "details">) {
+  const content = [item.name, item.description, item.details].filter(Boolean).join("\n");
+  return content.length > 200 || content.split(/\r\n?|\n/).length > 5;
+}
 
 export function taskReviews(agents: DashboardAgent[]) {
   const items = new Map<string, ReviewItem[]>();
