@@ -38,7 +38,7 @@ const fingerprint = (...parts: unknown[]) => createHmac("sha256", aliasKey).upda
 const accountAlias = (value: string) => `account-${fingerprint(value.trim().toLowerCase())}`;
 const emailIn = (value: string) => value.match(/[a-z0-9._+%-]+@[a-z0-9.-]+\.[a-z]{2,}/i)?.[0];
 
-function shortAccount(value: string | null | undefined) {
+export function shortAccount(value: string | null | undefined) {
   const short = value?.trim().split("@", 1)[0];
   return short && /^[\p{L}\p{N} ._+\-]{1,36}$/u.test(short) ? label(short) : null;
 }

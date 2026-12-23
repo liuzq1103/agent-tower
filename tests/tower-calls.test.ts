@@ -14,6 +14,21 @@ const route = (values: Record<string, unknown> = {}) => ({
 });
 
 describe("live gateway call correlation", () => {
+  it("pairs only the last attempt with a unique short account and honors privacy", () => {
+    const order = [{ id: "first", provider: "codex", who: "wrong@example.com" },
+      { id: "second", provider: "claude", who: "team.2@example.org" }];
+    const tries = [{ id: "first" }, { id: "second", model: "opus" }];
+    const trace = { routes: [route({ order, tries })] };
+    const result = correlateTrace(trace, [agent], true);
+    expect(result[0]).toMatchObject({ provider: "claude", model: "opus", accountName: "team.2" });
+    expect(JSON.stringify(result)).not.toMatch(/wrong|second|@/);
+    expect(correlateTrace(trace, [agent], false)[0]).not.toHaveProperty("accountName");
+    for (const options of [order.slice(0, 1), [...order, order[1]], [{ id: "second", who: "sk-private@example.com" }],
+      [{ id: "second", who: "key-value" }], [{ id: "second", name: "label@example.com" }]]) {
+      expect(correlateTrace({ routes: [route({ order: options, tries })] }, [agent], true)[0]).not.toHaveProperty("accountName");
+    }
+  });
+
   it("shows the active destination and estimate only for an exact, unique session", () => {
     const result = correlateTrace({ routes: [route(), route({ id: 2, session: "actual" })] }, [agent]);
     expect(result).toMatchObject([{

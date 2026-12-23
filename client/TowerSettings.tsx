@@ -1,9 +1,11 @@
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
-import { useSettings } from "@getpaseo/plugin/client";
-import { useState } from "react";
+import { useHosts, usePaseo, useSettings } from "@getpaseo/plugin/client";
+import { useQuery } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { Pressable, Switch, Text, TextInput, View } from "react-native";
 import { defaultTowerSettings, languages, quotaSources, towerSettings, type TowerSettings } from "../shared/tower-settings";
+import { remoteHosts } from "./activity-hosts";
 import { TowerLanguage, useTowerTranslation } from "./i18n";
 
 type Colors = PluginScreenProps["theme"]["colors"];
@@ -58,14 +60,55 @@ function ToggleField({ label, value, onChange, colors }: {
   </View>;
 }
 
-function SettingsForm({ settings, colors }: { settings: Ready; colors: Colors }) {
+function RemoteHostOptions({ hostId, ignored, change, colors }: {
+  hostId: string;
+  ignored: readonly string[];
+  change: (value: string[]) => void;
+  colors: Colors;
+}) {
+  const { t } = useTowerTranslation();
+  const paseo = usePaseo();
+  const configured = useHosts();
+  const directory = useQuery({
+    queryKey: ["agent-tower", "settings-hosts", hostId],
+    queryFn: () => paseo.hosts.list(),
+    refetchInterval: 15_000,
+    retry: false,
+  });
+  const hosts = useMemo(() => remoteHosts(hostId, configured, directory.data?.hosts ?? []),
+    [hostId, configured, directory.data]);
+  const ignoredSet = new Set(ignored);
+  return (
+    <View style={{ gap: 7 }}>
+      <Text style={{ color: colors.foreground, fontWeight: "600" }}>{t("tower.remoteHosts")}</Text>
+      <Text style={{ color: colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>{t("tower.remoteHostsHelp")}</Text>
+      {hosts.length ? hosts.map((host) => {
+        const enabled = !ignoredSet.has(host.id);
+        return <View key={host.id} style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text numberOfLines={1} style={{ color: colors.foreground }}>{host.label}</Text>
+            <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 11 }}>{host.id}</Text>
+          </View>
+          <Text style={{ color: host.route === "offline" ? colors.statusWarning : colors.foregroundMuted, fontSize: 11 }}>
+            {t(host.route === "offline" ? "tower.hostOffline" : host.route === "connecting" ? "loading" : "tower.hostOnline")}
+          </Text>
+          <Switch accessibilityLabel={host.label + " " + t("tower.remoteHostVisible")} value={enabled}
+            onValueChange={(value) => change(value ? ignored.filter((id) => id !== host.id) : [...ignored, host.id])} />
+        </View>;
+      }) : <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{t("tower.remoteHostsEmpty")}</Text>}
+    </View>
+  );
+}
+
+function SettingsForm({ settings, colors, hostId }: { settings: Ready; colors: Colors; hostId: string }) {
   const { t } = useTowerTranslation();
   const [draft, setDraft] = useState(settings.values);
   const [port, setPort] = useState(String(settings.values.magpiePort));
   const [refresh, setRefresh] = useState(String(settings.values.refreshSeconds));
+  const [quotaRefresh, setQuotaRefresh] = useState(String(settings.values.quotaRefreshSeconds));
   const [advanced, setAdvanced] = useState(false);
   const result = towerSettings.schema.safeParse({
-    ...draft, magpiePort: Number(port), refreshSeconds: Number(refresh),
+    ...draft, magpiePort: Number(port), refreshSeconds: Number(refresh), quotaRefreshSeconds: Number(quotaRefresh),
   });
   const change = <Key extends keyof TowerSettings>(key: Key, value: TowerSettings[Key]) =>
     setDraft((current) => ({ ...current, [key]: value }));
@@ -84,22 +127,27 @@ function SettingsForm({ settings, colors }: { settings: Ready; colors: Colors })
         <Text style={label}>{t("tower.quotaSource")}</Text>
         <QuotaSourceOptions current={draft.quotaSource} change={(value) => change("quotaSource", value)} colors={colors} />
       </View>
+      <RemoteHostOptions hostId={hostId} ignored={draft.ignoredHosts}
+        change={(ignoredHosts) => change("ignoredHosts", ignoredHosts)} colors={colors} />
       <ToggleField colors={colors} label={t("tower.showAccountNames")} value={draft.showAccountNames}
         onChange={(value) => change("showAccountNames", value)} />
       <ToggleField colors={colors} label={t("tower.showApprovals")} value={draft.showApprovals}
         onChange={(value) => change("showApprovals", value)} />
       <ToggleField colors={colors} label={t("tower.animate")} value={draft.animate}
         onChange={(value) => change("animate", value)} />
+      <Text style={hint}>{t("tower.animateHelp")}</Text>
       <Pressable accessibilityRole="button" accessibilityState={{ expanded: advanced }} onPress={() => setAdvanced((value) => !value)}>
         <Text style={{ color: colors.accent, fontWeight: "700" }}>{t("tower.advanced")} {advanced ? "−" : "+"}</Text>
       </Pressable>
       {advanced ? <View style={{ gap: 13, borderTopWidth: 1, borderColor: colors.border, paddingTop: 12 }}>
         <ToggleField colors={colors} label={t("tower.magpieRouteToggle")} value={draft.magpieEnabled}
           onChange={(value) => change("magpieEnabled", value)} />
+        <Text style={hint}>{t("tower.magpieHelp")}</Text>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
           {([
             [t("tower.port"), port, setPort],
             [t("tower.refreshSeconds"), refresh, setRefresh],
+            [t("tower.quotaRefreshSeconds"), quotaRefresh, setQuotaRefresh],
           ] as const).map(([title, value, setValue]) => (
             <View key={title} style={{ flexGrow: 1, flexBasis: 140, gap: 6 }}>
               <Text style={label}>{title}</Text>
@@ -129,20 +177,24 @@ function SettingsForm({ settings, colors }: { settings: Ready; colors: Colors })
   );
 }
 
-function SettingsBody({ settings, colors }: { settings: ReturnType<typeof useSettings<typeof towerSettings.schema>>; colors: Colors }) {
+function SettingsBody({ settings, colors, hostId }: {
+  settings: ReturnType<typeof useSettings<typeof towerSettings.schema>>;
+  colors: Colors;
+  hostId: string;
+}) {
   const { t } = useTowerTranslation();
   return (
     <ScrollView contentContainerStyle={{ padding: 20, gap: 12, maxWidth: 640 }}>
       <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 19, fontWeight: "700" }}>{t("tower.settings")}</Text>
-      {settings.status === "ready" ? <SettingsForm key={settings.revision} settings={settings} colors={colors} /> : (
+      {settings.status === "ready" ? <SettingsForm key={settings.revision} settings={settings} colors={colors} hostId={hostId} /> : (
         <Text style={{ color: colors.foregroundMuted }}>{t(settings.status === "loading" ? "loading" : "tower.settingsError")}</Text>
       )}
     </ScrollView>
   );
 }
 
-export function TowerSettingsScreen({ theme }: Pick<PluginScreenProps, "theme">) {
+export function TowerSettingsScreen({ theme, host }: Pick<PluginScreenProps, "theme" | "host">) {
   const settings = useSettings(towerSettings);
   const language = settings.status === "ready" ? settings.values.language : defaultTowerSettings.language;
-  return <TowerLanguage.Provider value={language}><SettingsBody settings={settings} colors={theme.colors} /></TowerLanguage.Provider>;
+  return <TowerLanguage.Provider value={language}><SettingsBody settings={settings} colors={theme.colors} hostId={host.id} /></TowerLanguage.Provider>;
 }

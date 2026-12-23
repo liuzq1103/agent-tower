@@ -7,6 +7,7 @@ import { towerSubscriptionsRpc } from "./shared/tower-usage";
 import { createCallsReader } from "./server/tower-calls";
 import { towerCallsRpc } from "./shared/tower-calls";
 import { registerResumes } from "./server/tower-resume";
+import { registerAutoAllow } from "./server/tower-auto-allow";
 
 export default function contribute(server: PluginServerContext) {
   const settings = server.registerSettings(towerSettings);
@@ -25,5 +26,10 @@ export default function contribute(server: PluginServerContext) {
     const state = await settings.read();
     return readCalls(paseo, state.status === "ready" ? state.values : defaultTowerSettings);
   });
-  return registerResumes(server);
+  const stopAutoAllow = registerAutoAllow(server, async () => {
+    const state = await settings.read();
+    return state.status === "ready" ? state.values.autoAllowProjects : [];
+  });
+  const stopResumes = registerResumes(server);
+  return () => { stopAutoAllow(); stopResumes(); };
 }

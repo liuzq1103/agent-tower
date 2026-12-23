@@ -1,19 +1,20 @@
-import { usePaseo, type PluginScreenProps } from "@getpaseo/plugin/client";
+import type { PaseoApi } from "@getpaseo/client";
+import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { compactReview, respondOnce, type Decision, type ReviewItem } from "../shared/tower-review";
 import { useTowerTranslation } from "./i18n";
 
 type QueueProps = {
+  paseo: PaseoApi;
   items: ReviewItem[];
   colors: PluginScreenProps["theme"]["colors"];
   context: string;
   refresh: () => void;
 };
 
-function RequestCard({ item, colors, context, refresh }: Omit<QueueProps, "items"> & { item: ReviewItem }) {
+function RequestCard({ item, colors, context, refresh, paseo }: Omit<QueueProps, "items"> & { item: ReviewItem }) {
   const { t } = useTowerTranslation();
-  const paseo = usePaseo();
   const [expanded, setExpanded] = useState(false);
   const [state, setState] = useState<"ready" | "sending" | "sent" | "stale" | "failed">("ready");
   const locked = useRef(false);

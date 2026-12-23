@@ -1,3 +1,4 @@
+import type { PaseoApi } from "@getpaseo/client";
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { usePaseo, useTranslation } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
@@ -1282,8 +1283,7 @@ function AnimationAnchor({ value }: { value: Animated.Value }) {
 }
 
 /** Keeps the shared agent list fresh: agent events invalidate it at most once a second without cancelling a fetch in flight. */
-export function useAgentsRefresh(hostId: string) {
-  const paseo = usePaseo();
+function useAgentsRefresh(hostId: string, paseo: PaseoApi) {
   const client = useQueryClient();
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -1305,9 +1305,9 @@ export function useAgentsRefresh(hostId: string) {
       .then(({ subscription }) => {
         if (active)
           release = () => {
-            void subscription.release();
+            void subscription.release().catch(() => {});
           };
-        else void subscription.release();
+        else void subscription.release().catch(() => {});
       })
       .catch(() => {});
     return () => {
@@ -1319,10 +1319,7 @@ export function useAgentsRefresh(hostId: string) {
   }, [paseo, client, hostId]);
 }
 
-export function useDashboardData(hostId: string) {
-  const paseo = usePaseo();
-  const routing = useTowerRouting(hostId);
-  const graceMinutes = routing.config.graceMinutes;
+export function useHostActivity(hostId: string, paseo: PaseoApi, includeProviders = false) {
   const client = useQueryClient();
   const [live, setLive] = useState<Record<string, ProviderSubagent | null>>({});
   useEffect(() => {
@@ -1348,12 +1345,11 @@ export function useDashboardData(hostId: string) {
       invalidate("workspaces");
       invalidate("projects");
     });
-    const refreshProviders = coalesce(() => invalidate("providers"));
     const off = [
       paseo.workspaces.subscribe(refreshWorkspaces),
       paseo.projects.subscribe(refreshWorkspaces),
-      paseo.providers.subscribe(refreshProviders),
     ];
+    if (includeProviders) off.push(paseo.providers.subscribe(coalesce(() => invalidate("providers"))));
     const events = paseo.observeEvents(["agent.provider_subagents.update"]);
     events.subscribe({
       snapshot() {},
@@ -1369,22 +1365,24 @@ export function useDashboardData(hostId: string) {
       .then(({ subscription }) => {
         if (active)
           releases.push(() => {
-            void subscription.release();
+            void subscription.release().catch(() => {});
           });
-        else void subscription.release();
+        else void subscription.release().catch(() => {});
       })
       .catch(() => {});
     return () => {
       active = false;
       timers.forEach(clearTimeout);
-      void events.release();
+      void events.release().catch(() => {});
       off.forEach((f) => f());
       releases.forEach((f) => f());
     };
-  }, [paseo, client, hostId]);
-  useAgentsRefresh(hostId);
+  }, [paseo, client, hostId, includeProviders]);
+  useAgentsRefresh(hostId, paseo);
   const agents = useQuery({
     queryKey: ["dashboard", "agents", hostId],
+    gcTime: 0,
+    retry: false,
     refetchInterval: 15_000,
     queryFn: () => collectPages((cursor) => paseo.agents.list({ page: { limit: 100, cursor } })),
   });
@@ -1415,6 +1413,29 @@ export function useDashboardData(hostId: string) {
     ...parentAgents,
     ...subagentAgents(mergeSubagents(subagents.data ?? [], live), parentAgents),
   ], [parentAgents, subagents.data, live]);
+  const workspaces = useQuery({
+    queryKey: ["dashboard", "workspaces", hostId],
+    queryFn: () => collectPages((cursor) => paseo.workspaces.list({ page: { limit: 100, cursor } })),
+    refetchInterval: 60_000,
+    gcTime: 0,
+    retry: false,
+  });
+  const projects = useQuery({
+    queryKey: ["dashboard", "projects", hostId],
+    queryFn: () => paseo.projects.list(),
+    refetchInterval: 60_000,
+    gcTime: 0,
+    retry: false,
+  });
+  return { agents, dashboardAgents, workspaces, projects, paseo, hostId };
+}
+
+export function useDashboardData(hostId: string) {
+  const paseo = usePaseo();
+  const routing = useTowerRouting(hostId);
+  const graceMinutes = routing.config.graceMinutes;
+  const activity = useHostActivity(hostId, paseo, true);
+  const { agents } = activity;
   const [now, setNow] = useState(Date.now);
   const [history, setHistory] = useState<ActivityHistory>(() => new Map());
   useEffect(() => {
@@ -1431,14 +1452,6 @@ export function useDashboardData(hostId: string) {
     const at = history.get(node.agent.id)?.at ?? Date.parse(node.agent.updatedAt ?? "");
     return towerActivity(node.agent, Math.min(at, now), now, graceMinutes * 60_000);
   }, [history, now, graceMinutes]);
-  const workspaces = useQuery({
-    queryKey: ["dashboard", "workspaces", hostId],
-    queryFn: () => collectPages((cursor) => paseo.workspaces.list({ page: { limit: 100, cursor } })),
-  });
-  const projects = useQuery({
-    queryKey: ["dashboard", "projects", hostId],
-    queryFn: () => paseo.projects.list(),
-  });
   const providers = useQuery({
     queryKey: ["dashboard", "providers", hostId],
     queryFn: () => paseo.providers.snapshot(),
@@ -1462,7 +1475,7 @@ export function useDashboardData(hostId: string) {
       ),
     [providers.data],
   );
-  return { agents, dashboardAgents, workspaces, projects, defaultEfforts, icons, activityOf, routing, hostId };
+  return { ...activity, defaultEfforts, icons, activityOf, routing };
 }
 
 type DashboardData = ReturnType<typeof useDashboardData>;

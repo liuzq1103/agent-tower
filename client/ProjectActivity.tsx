@@ -1,5 +1,5 @@
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
-import { usePaseo } from "@getpaseo/plugin/client";
+import type { PaseoApi } from "@getpaseo/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
@@ -106,6 +106,8 @@ function CallRow({ agent, call, colors, animate }: { agent: DashboardAgent; call
           <Text style={{ color: colors.foreground, fontWeight: "600", fontSize: 12 }} numberOfLines={2}>
             {call.provider === "codex" ? "ChatGPT" : providerName(call.provider)}{model ? ` · ${model}` : ""}
           </Text>
+          {call.accountName ? <Text numberOfLines={1} ellipsizeMode="middle"
+            style={{ color: colors.accent, fontSize: 11, marginTop: 2 }}>{call.accountName}</Text> : null}
           {(!call.model && model) || changedModel ? <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>
             {t("tower.requestedRoute")}{changedModel ? ` · ${call.requestedModel}` : ""}
           </Text> : null}
@@ -121,8 +123,9 @@ function CallRow({ agent, call, colors, animate }: { agent: DashboardAgent; call
   );
 }
 
-function ReplyPreview({ agent, calls, colors, hostId }: { agent: DashboardAgent; calls: readonly TowerCall[]; colors: Colors; hostId: string }) {
-  const paseo = usePaseo();
+function ReplyPreview({ agent, calls, colors, hostId, paseo }: {
+  agent: DashboardAgent; calls: readonly TowerCall[]; colors: Colors; hostId: string; paseo: PaseoApi;
+}) {
   const { t } = useTowerTranslation();
   const turnId = agent.activeTurn?.turnId;
   const startedAt = calls.length ? Math.min(...calls.map((call) => call.startedAt)) : Date.parse(agent.activeTurn?.startedAt ?? "");
@@ -150,7 +153,8 @@ function ReplyPreview({ agent, calls, colors, hostId }: { agent: DashboardAgent;
   );
 }
 
-export function AgentActivityRow({ agent, parent, shownCalls, colors, showGateway, animate, split, open, hostId, now, children }: {
+export function AgentActivityRow({ agent, parent, shownCalls, colors, showGateway, animate, split, open, hostId, paseo, now, children }: {
+  paseo: PaseoApi;
   children?: React.ReactNode;
   now: number;
   hostId: string;
@@ -220,7 +224,7 @@ export function AgentActivityRow({ agent, parent, shownCalls, colors, showGatewa
           <Text style={{ color: colors.accent, fontSize: 12, paddingVertical: 4 }}>{t("tower.openSession")} ↗</Text>
         </Pressable> : null}
       </View>
-      {preview ? <ReplyPreview hostId={hostId} agent={agent} calls={shownCalls} colors={colors} /> : null}
+      {preview ? <ReplyPreview hostId={hostId} paseo={paseo} agent={agent} calls={shownCalls} colors={colors} /> : null}
     </View>
   );
 }

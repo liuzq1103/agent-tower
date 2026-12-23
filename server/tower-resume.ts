@@ -5,8 +5,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { collectPages } from "../shared/tower-pages";
-import { resumeListRpc, resumeSetRpc, type QuotaStop } from "../shared/tower-resume";
-import { DAY, quotaStop, quotaWindows, sessionKey, stoppedAgent } from "./quota-stop";
+import { defaultResumePrompt, delaySchema, projectRule, promptSchema, resumeListRpc, resumeProjectRpc, resumeSetRpc,
+  type ProjectSelection, type QuotaStop, type ResumeSelection } from "../shared/tower-resume";
+import { DAY, quotaStop, quotaWindows, snapshotKey, stoppedAgent, usageScopeHash } from "./quota-stop";
 import { nativeAdapter } from "./tower-usage";
 
 type Paseo = PluginHandlerContext["paseo"];
@@ -15,16 +16,73 @@ type Candidate = NonNullable<ReturnType<typeof quotaStop>>;
 const jobSchema = z.object({
   agentId: z.string(),
   token: z.string().regex(/^[a-f0-9]{64}$/),
+  stableToken: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  scopeHash: z.string().optional(),
+  sessionHash: z.string().optional(),
   dueAt: z.number().nullable(),
+  resetAt: z.number().nullable().optional(),
+  earliestAt: z.number().optional(),
+  attemptedAt: z.number().optional(),
   createdAt: z.number(),
-  state: z.enum(["scheduled", "unconfirmed", "sent"]),
+  state: z.enum(["scheduled", "unconfirmed", "sent", "skipped"]),
+  projectId: z.string().optional(),
+  lastUserMessageAt: z.string().optional(),
+  delayMinutes: delaySchema.default(0),
+  prompt: promptSchema.optional(),
+  automatic: z.boolean().default(false),
+  revision: z.number().int().nonnegative().default(0),
 });
 type Job = z.output<typeof jobSchema>;
+const storedRule = projectRule.extend({ since: z.number() });
+const storeSchema = z.object({ jobs: z.array(jobSchema), rules: z.array(storedRule) });
+type Store = z.output<typeof storeSchema>;
 const otherReservations = z.object({
   version: z.literal(1),
   jobs: z.array(z.object({ agentId: z.string(), state: z.string(), enabled: z.boolean().default(true) })),
 });
-const prompt = "Continue the unfinished task interrupted by the usage limit. Check what has already completed, avoid repeating side effects and keep the original instructions and permission requirements.";
+const minute = 60000;
+
+async function workspaceProjects(paseo: Paseo) {
+  const entries = await collectPages(cursor => paseo.workspaces.list({ page: { limit: 100, cursor } }));
+  return new Map(entries.filter(workspace => !workspace.archivingAt).map(workspace => [workspace.id, workspace.projectId]));
+}
+
+function dueTime(resetAt: number | null, delayMinutes: number, earliestAt = 0) {
+  return resetAt === null ? null : Math.max(earliestAt, resetAt + delayMinutes * minute);
+}
+
+function skipJob(job: Job) {
+  job.state = "skipped";
+  job.prompt = undefined;
+  job.revision++;
+}
+
+function sameStop(job: Job, stop: Candidate) {
+  return job.agentId === stop.agentId && (job.token === stop.token || job.stableToken === stop.stableToken)
+    && (!job.scopeHash || !stop.scopeHash || job.scopeHash === stop.scopeHash)
+    && (!job.sessionHash || job.sessionHash === stop.sessionHash);
+}
+
+function schedule(stop: Candidate, at: number, options: {
+  projectId: string; delayMinutes: number; prompt: string; automatic: boolean;
+}, previous?: Job): Job {
+  const { delayMinutes, prompt, projectId, automatic } = options;
+  const prior = previous && sameStop(previous, stop) ? previous : undefined;
+  const editing = prior?.state === "scheduled";
+  const earliestAt = editing ? prior.earliestAt :
+    automatic && previous?.attemptedAt ? previous.attemptedAt + 5 * minute : undefined;
+  const reset = editing ? prior.resetAt ?? prior.dueAt : stop.resetAt;
+  const resetAt = reset !== null && delayMinutes && (!editing || prior.delayMinutes !== delayMinutes)
+    ? Math.max(reset, at) : reset;
+  return {
+    agentId: stop.agentId, token: prior?.token ?? stop.token, projectId, lastUserMessageAt: stop.lastUserMessageAt,
+    stableToken: stop.stableToken, scopeHash: stop.scopeHash ?? prior?.scopeHash, sessionHash: stop.sessionHash,
+    createdAt: editing ? prior.createdAt : at, resetAt, earliestAt, state: "scheduled",
+    dueAt: dueTime(resetAt, delayMinutes, earliestAt),
+    delayMinutes, automatic, prompt: prompt && prompt !== defaultResumePrompt ? prompt : undefined,
+    revision: (prior?.revision ?? 0) + 1,
+  };
+}
 
 async function readJson(path: string, fallback: unknown) {
   try {
@@ -52,12 +110,13 @@ export function createResumeService(root: string, now = Date.now) {
     return new Set(parsed.jobs.map(job => job.agentId));
   }
   async function read() {
-    return z.array(jobSchema).parse(await readJson(file, []));
+    const saved = await readJson(file, []);
+    return storeSchema.parse(Array.isArray(saved) ? { jobs: saved, rules: [] } : saved);
   }
-  async function save(jobs: Job[]) {
+  async function save(data: Store) {
     await mkdir(folder, { recursive: true });
     const temp = join(folder, randomUUID() + ".tmp");
-    await writeFile(temp, JSON.stringify(jobs), { mode: 0o600 });
+    await writeFile(temp, JSON.stringify(data), { mode: 0o600 });
     await rename(temp, file);
   }
 
@@ -66,7 +125,8 @@ export function createResumeService(root: string, now = Date.now) {
     const direct = quotaStop(agent);
     if (since === undefined && (direct || agent.status === "error" && agent.lastError)) return direct;
     const previous = cache.get(agent.id);
-    if (!fresh && previous?.updated === agent.updatedAt && now() - previous.at < 60000) return previous.stop;
+    const updated = JSON.stringify([agent.updatedAt, snapshotKey(agent), usageScopeHash(agent)]);
+    if (!fresh && previous?.updated === updated && now() - previous.at < 60000) return previous.stop;
     const timeline = paseo.agents.ref(agent.id).timeline;
     const tail = await timeline.refetch({ direction: "tail", limit: 8 });
     if (tail.error || tail.hasNewer || tail.gap || tail.staleCursor) throw new Error("Incomplete timeline");
@@ -94,81 +154,187 @@ export function createResumeService(root: string, now = Date.now) {
       stop = quotaStop(agent, { type: item.type, timestamp: entry.timestamp,
         message: item.type === "assistant_message" ? item.text : item.message });
     }
-    cache.set(agent.id, { updated: agent.updatedAt, at: now(), stop });
+    cache.set(agent.id, { updated, at: now(), stop });
     return stop;
   }
 
   async function current(paseo: Paseo, agentId: string, since?: number) {
     const snapshot = await paseo.agents.ref(agentId).refresh();
-    if (snapshot?.agent.id !== agentId) return null;
-    const key = sessionKey(snapshot.agent);
+    if (!snapshot?.agent) return undefined;
+    if (snapshot.agent.id !== agentId) return null;
+    const key = snapshotKey(snapshot.agent);
     const stop = await inspect(paseo, snapshot.agent, true, since);
     return stop && { ...stop, key };
   }
 
+  async function candidates(paseo: Paseo, jobs: Job[], projects?: Map<string, string>) {
+    const entries = await collectPages(cursor => paseo.agents.list({ page: { limit: 100, cursor } }));
+    const recent = entries.filter(({ agent }) => stoppedAgent(agent) &&
+      (Date.parse(agent.updatedAt) > now() - DAY || jobs.some(job => job.agentId === agent.id)));
+    const ids = new Set(recent.map(({ agent }) => agent.id));
+    for (const key of cache.keys()) if (!ids.has(key)) cache.delete(key);
+    const stops: Candidate[] = [];
+    for (const { agent } of recent) {
+      if (projects && !projects.has(agent.workspaceId!)) continue;
+      const stop = await inspect(paseo, agent).catch(() => null);
+      if (stop) stops.push(stop);
+    }
+    return stops;
+  }
+
   function list(paseo: Paseo) {
     return serialized(async () => {
-      const jobs = await read();
+      const { jobs, rules } = await read();
       const covered = await reservations();
-      const entries = await collectPages(cursor => paseo.agents.list({ page: { limit: 100, cursor } }));
       const stops: QuotaStop[] = [];
-      const recent = entries.filter(({ agent }) => stoppedAgent(agent) &&
-        (Date.parse(agent.updatedAt) > now() - DAY || jobs.some(job => job.agentId === agent.id)));
-      const ids = new Set(recent.map(({ agent }) => agent.id));
-      for (const key of cache.keys()) if (!ids.has(key)) cache.delete(key);
-      for (const { agent } of recent) {
-        const stop = await inspect(paseo, agent).catch(() => null);
-        if (!stop) continue;
-        const job = jobs.find(job => job.agentId === agent.id && job.token === stop.token);
+      for (const stop of await candidates(paseo, jobs)) {
+        const job = jobs.find(job => sameStop(job, stop));
         if (job?.state === "sent" || (!job && stop.stoppedAt < now() - DAY)) continue;
-        const { resetAt, stoppedAt, ...identity } = stop;
-        const dueAt = job ? job.dueAt : resetAt;
-        stops.push({ ...identity, dueAt, state: covered.has(agent.id) ? "external" : job?.state ?? "available" });
+        const { resetAt, stoppedAt, scopeHash, sessionHash, stableToken, ...identity } = stop;
+        const dueAt = job && job.state !== "skipped" ? job.dueAt : resetAt;
+        stops.push({ ...identity, token: job?.token ?? stop.token, dueAt, state: covered.has(stop.agentId) ? "external" : job?.state ?? "available",
+          revision: job?.revision ?? 0, delayMinutes: job?.delayMinutes, automatic: job?.automatic, prompt: job?.prompt });
       }
-      return { stops };
+      return { stops, rules: rules.map(rule => projectRule.parse(rule)) };
     });
   }
 
-  function set(paseo: Paseo, selection: Pick<QuotaStop, "agentId" | "token"> & { enabled: boolean }) {
+  function set(paseo: Paseo, selection: ResumeSelection) {
     return serialized(async () => {
-      const jobs = await read();
-      const existing = jobs.find(job => job.agentId === selection.agentId && job.token === selection.token);
-      const others = jobs.filter(job => job.agentId !== selection.agentId);
-      if (!selection.enabled) {
-        if (existing?.state !== "scheduled") return { changed: false };
-        await save(others);
+      const data = await read();
+      const existing = data.jobs.find(job => job.agentId === selection.agentId && job.token === selection.token);
+      const skipNewAutomatic = !selection.enabled && selection.revision === 0 &&
+        existing?.automatic && existing.revision === 1;
+      if (!skipNewAutomatic && selection.revision !== undefined && selection.revision !== (existing?.revision ?? 0)) {
+        return { changed: false };
+      }
+      if (!selection.enabled && existing) {
+        if (existing.state !== "scheduled") return { changed: false };
+        skipJob(existing);
+        await save(data);
         return { changed: true };
       }
-      if (existing || (await reservations()).has(selection.agentId)) return { changed: false };
+      if (existing?.state === "sent" || existing?.state === "unconfirmed" ||
+          (existing?.state === "scheduled" && selection.revision === undefined) ||
+          (await reservations()).has(selection.agentId)) return { changed: false };
       const stop = await current(paseo, selection.agentId);
-      if (!stop || stop.token !== selection.token || stop.stoppedAt < now() - DAY || disposed) return { changed: false };
-      await save([...others, { agentId: stop.agentId, token: stop.token, dueAt: stop.resetAt, createdAt: now(), state: "scheduled" }]);
+      if (!stop || (existing ? !sameStop(existing, stop) : stop.token !== selection.token ||
+          stop.stoppedAt < now() - DAY || data.jobs.some(job => sameStop(job, stop)))
+          || disposed) return { changed: false };
+      const projectId = (await workspaceProjects(paseo)).get(stop.workspaceId);
+      if (!projectId || (existing?.projectId && existing.projectId !== projectId)) return { changed: false };
+      const rule = data.rules.find(entry => entry.projectId === projectId);
+      if (!selection.enabled && !rule?.enabled) return { changed: false };
+      const job = schedule(stop, now(), {
+        projectId, automatic: existing?.state === "scheduled" && existing.automatic,
+        delayMinutes: selection.delayMinutes ?? rule?.delayMinutes ?? 0,
+        prompt: selection.prompt ?? rule?.prompt ?? "",
+      }, existing);
+      if (!selection.enabled) skipJob(job);
+      data.jobs = data.jobs.filter(other => other.agentId !== job.agentId);
+      data.jobs.push(job);
+      await save(data);
       return { changed: true };
     });
   }
 
+  function setProject(paseo: Paseo, selection: ProjectSelection) {
+    return serialized(async () => {
+      const data = await read();
+      const previous = data.rules.find(rule => rule.projectId === selection.projectId);
+      if ((previous?.revision ?? 0) !== selection.revision || disposed) return { changed: false };
+      const projects = await workspaceProjects(paseo);
+      if (![...projects.values()].includes(selection.projectId) && (!previous || selection.enabled)) return { changed: false };
+      const rule = { ...projectRule.parse(selection), revision: selection.revision + 1,
+        since: previous?.enabled && selection.enabled ? previous.since : now() };
+      data.rules = data.rules.filter(entry => entry.projectId !== rule.projectId);
+      data.rules.push(rule);
+      if (!rule.enabled) {
+        for (const job of data.jobs) {
+          if (job.projectId !== rule.projectId || !job.automatic || job.state !== "scheduled") continue;
+          skipJob(job);
+        }
+      } else if (!previous?.enabled) {
+        const covered = await reservations();
+        const active = new Map([...projects].filter(([, projectId]) => projectId === rule.projectId));
+        const existing = await candidates(paseo, data.jobs, active);
+        for (const item of selection.include) {
+          if (covered.has(item.agentId) || data.jobs.some(job => job.agentId === item.agentId && job.token === item.token)) return { changed: false };
+          const stop = await current(paseo, item.agentId);
+          if (!stop || stop.token !== item.token || data.jobs.some(job => sameStop(job, stop)) ||
+              projects.get(stop.workspaceId) !== rule.projectId ||
+              stop.stoppedAt < now() - DAY) return { changed: false };
+          data.jobs = data.jobs.filter(job => job.agentId !== stop.agentId);
+          data.jobs.push(schedule(stop, now(), { ...rule, automatic: true }));
+        }
+        for (const stop of existing) {
+          if (stop.stoppedAt > rule.since || stop.stoppedAt < now() - DAY ||
+              data.jobs.some(job => job.agentId === stop.agentId)) continue;
+          const job = schedule(stop, now(), { ...rule, automatic: true });
+          skipJob(job);
+          data.jobs.push(job);
+        }
+      }
+      await save(data);
+      return { changed: true };
+    });
+  }
+
+  async function plan(paseo: Paseo, data: Store, projects: Map<string, string>, covered: Set<string>) {
+    const rules = new Map(data.rules.filter(rule => rule.enabled).map(rule => [rule.projectId, rule]));
+    if (!rules.size) return;
+    const active = new Map([...projects].filter(([, projectId]) => rules.has(projectId)));
+    let changed = false;
+    for (const stop of await candidates(paseo, data.jobs, active)) {
+      const rule = rules.get(active.get(stop.workspaceId)!);
+      if (!rule || stop.stoppedAt <= rule.since || stop.stoppedAt < now() - DAY || stop.stoppedAt > now()) continue;
+      const previous = data.jobs.find(job => job.agentId === stop.agentId);
+      if (previous && (sameStop(previous, stop) ||
+          (previous.lastUserMessageAt && Date.parse(previous.lastUserMessageAt) >= Date.parse(stop.lastUserMessageAt)))) continue;
+      const job = schedule(stop, now(), { ...rule, automatic: true }, previous);
+      if (covered.has(stop.agentId)) skipJob(job);
+      data.jobs = data.jobs.filter(other => other.agentId !== job.agentId);
+      data.jobs.push(job);
+      changed = true;
+    }
+    if (changed && !disposed) await save(data);
+  }
+
   function tick(paseo: Paseo) {
     return serialized(async () => {
-      let jobs = await read();
-      if (!jobs.length || disposed) return;
+      const data = await read();
+      if (disposed || (!data.jobs.length && !data.rules.some(rule => rule.enabled))) return;
       const covered = await reservations();
+      const projects = await workspaceProjects(paseo);
+      await plan(paseo, data, projects, covered);
       let usage: ReturnType<ReturnType<typeof nativeAdapter>["read"]> | undefined;
-      for (const job of [...jobs]) {
+      for (const job of [...data.jobs]) {
         if (disposed) return;
-        const remove = async () => {
-          jobs = jobs.filter(other => other !== job);
-          await save(jobs);
+        const skip = async () => {
+          skipJob(job);
+          await save(data);
         };
-        if (now() - job.createdAt > 8 * DAY || covered.has(job.agentId)) {
-          await remove();
+        if (now() - job.createdAt > 8 * DAY + job.delayMinutes * minute) {
+          data.jobs = data.jobs.filter(other => other !== job);
+          await save(data);
           continue;
         }
         if (job.state !== "scheduled") continue;
+        if (covered.has(job.agentId) || (job.automatic && !data.rules.some(rule => rule.projectId === job.projectId && rule.enabled))) {
+          await skip();
+          continue;
+        }
         const stop = await current(paseo, job.agentId).catch(() => undefined);
         if (stop === undefined) continue;
-        if (!stop || job.token !== stop.token) {
-          await remove();
+        if (!stop || !sameStop(job, stop) || (job.projectId && projects.get(stop.workspaceId) !== job.projectId)) {
+          await skip();
           continue;
+        }
+        if (!job.stableToken || (!job.scopeHash && stop.scopeHash) || (!job.sessionHash && stop.sessionHash)) {
+          job.stableToken = stop.stableToken;
+          job.scopeHash ??= stop.scopeHash;
+          job.sessionHash ??= stop.sessionHash;
+          await save(data);
         }
         if (job.dueAt && job.dueAt + 15000 > now()) continue;
         usage ??= nativeAdapter(paseo.providers, undefined, true).read();
@@ -178,60 +344,76 @@ export function createResumeService(root: string, now = Date.now) {
         const empty = windows.filter(window => window.remainingPct === 0);
         if (empty.length) {
           const reset = Math.max(...empty.map(window => Date.parse(window.resetsAt ?? "")));
-          if (reset > now() && reset !== job.dueAt) {
-            job.dueAt = reset;
-            await save(jobs);
+          const resetAt = reset > now() ? reset : null;
+          if (resetAt !== job.resetAt) {
+            job.resetAt = resetAt;
+            job.dueAt = dueTime(resetAt, job.delayMinutes, job.earliestAt);
+            job.revision++;
+            await save(data);
           }
           continue;
         }
-        if (stop.resetAt === null) {
+        if (stop.resetAt === null || job.dueAt === null) {
           const report = native.quotas.find(quota => quota.provider === stop.provider);
           const fetched = Date.parse(report?.fetchedAt ?? "");
           if (!(fetched > job.createdAt && fetched <= now() && now() - fetched < 300000) ||
             !windows.length || !windows.every(window => (window.remainingPct ?? 0) > 0)) continue;
+          if (job.dueAt === null && (job.delayMinutes > 0 || (job.earliestAt ?? 0) > now())) {
+            job.resetAt = now();
+            job.dueAt = dueTime(job.resetAt, job.delayMinutes, job.earliestAt);
+            job.revision++;
+            await save(data);
+            continue;
+          }
         }
         if (disposed) return;
         job.state = "unconfirmed";
-        await save(jobs);
-        const [live, other] = await Promise.all([
+        job.attemptedAt = now();
+        await save(data);
+        const [live, other, currentProjects] = await Promise.all([
           current(paseo, job.agentId, Math.min(job.createdAt, stop.stoppedAt)).catch(() => undefined),
           reservations().catch(() => undefined),
+          workspaceProjects(paseo).catch(() => undefined),
         ]);
         if (disposed) return;
-        if (live === undefined || other === undefined) {
+        if (live === undefined || other === undefined || currentProjects === undefined) {
           job.state = "scheduled";
-          await save(jobs);
+          await save(data);
           continue;
         }
-        if (live?.token !== job.token || other.has(job.agentId)) {
-          await remove();
+        if (!live || !sameStop(job, live) || other.has(job.agentId) ||
+            (job.projectId && currentProjects.get(live.workspaceId) !== job.projectId)) {
+          await skip();
           continue;
         }
         const handle = paseo.agents.ref(job.agentId);
         const latest = await handle.refresh().catch(() => undefined);
         if (disposed) return;
-        if (latest === undefined) {
+        if (!latest?.agent) {
           job.state = "scheduled";
-          await save(jobs);
+          await save(data);
           continue;
         }
         const agent = latest?.agent;
-        if (!agent || !stoppedAgent(agent) || sessionKey(agent) !== live.key) {
-          await remove();
+        const scope = usageScopeHash(agent);
+        const expected = job.scopeHash ?? live.scopeHash;
+        if (!stoppedAgent(agent) || snapshotKey(agent) !== live.key || (expected && scope && expected !== scope)) {
+          await skip();
           continue;
         }
         try {
-          await handle.send(prompt, { activeTurnBehavior: "steer", messageId: randomUUID() });
+          await handle.send(job.prompt || defaultResumePrompt, { activeTurnBehavior: "steer", messageId: randomUUID() });
         } catch {
           continue;
         }
         job.state = "sent";
-        await save(jobs);
+        job.prompt = undefined;
+        await save(data);
       }
     });
   }
 
-  return { list, set, tick, dispose() { disposed = true; } };
+  return { list, set, setProject, tick, dispose() { disposed = true; } };
 }
 
 export function registerResumes(server: PluginServerContext) {
@@ -250,6 +432,10 @@ export function registerResumes(server: PluginServerContext) {
   server.handle(resumeSetRpc, async (input, { paseo }) => {
     api = paseo;
     return service.set(paseo, input);
+  });
+  server.handle(resumeProjectRpc, async (input, { paseo }) => {
+    api = paseo;
+    return service.setProject(paseo, input);
   });
   const timer = setInterval(async () => {
     if (!api || busy) return;

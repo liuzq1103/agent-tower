@@ -6,8 +6,10 @@ type Snapshot = DashboardAgent & {
   lastUserMessageAt?: string | null;
   lastError?: string;
   background?: boolean;
+  backgroundWork?: { runningCount?: number; count?: number } | null;
   waitingOn?: unknown;
   usageScopeKey?: string | null;
+  persistence?: { sessionId?: string | null } | null;
 };
 
 export const DAY = 86_400_000;
@@ -16,6 +18,9 @@ const exhausted = /(?:usage|rate|weekly|daily|session|5.hour)[_ ]limit[_ ](?:has
 const providerNotice = /^(?:⚠️?\s*)?(?:(?:API error|error|cloud code assist api error|antigravity|claude ai)(?:\s*\(?429\)?)?[:\s-]+)?(?:you(?:['’]ve| have) (?:hit|reached) your (?:[\w-]+ )?limit|(?:(?:individual |model |user )?quota|(?:usage|session|rate|weekly|daily)[ _]limit)[ _](?:has been )?(?:reached|exceeded|exhausted)|(?:用量|配额|额度)已(?:耗尽|用完|达到上限))/i;
 const timeUnit = /(\d+(?:\.\d+)?)\s*(days?|d|天|hours?|hrs?|h|小时|minutes?|mins?|m|分钟|seconds?|secs?|s|秒)(?![a-z])/iy;
 const durationPattern = timeUnit.source + "(?:(?:,?\\s*(?:and\\s+)?)" + timeUnit.source + "){0,3}";
+const antigravityReset = new RegExp(
+  /^(?:⚠️?\s*)?Individual quota reached\.(?:\s+Please upgrade your subscription to increase your limits\.)?\s+Resets in\s+/.source +
+  durationPattern + "\\.?$", "i");
 const absolutePattern = /(?:\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)|\d{10}(?:\d{3})?|\d{1,2}(?::\d\d(?:\s*[ap]m)?|\s*[ap]m)(?:\s*\([A-Za-z_+/-]+\))?)/;
 const renewalVerb = "(?:resets?|try again|retry|available again|renews?)";
 const renewalNotice = new RegExp(
@@ -73,16 +78,31 @@ export function resetTime(notice: string, stoppedAt: number): number | null {
   return resetClock(notice, stoppedAt);
 }
 
+function isAntigravity(provider: string) {
+  return provider === "better-paseo-antigravity" || provider === "antigravity";
+}
+
+function hasWaits(agent: Snapshot) {
+  return Array.isArray(agent.waitingOn) ? agent.waitingOn.length > 0 : Boolean(agent.waitingOn);
+}
+
 export function stoppedAgent(agent: Snapshot) {
+  const checkNotice = agent.status === "idle" && isAntigravity(agent.provider) &&
+    typeof agent.waitingOn === "number" && Number.isSafeInteger(agent.waitingOn) && agent.waitingOn > 0;
   return Boolean(agent.workspaceId && agent.lastUserMessageAt && !agent.archivedAt && !agent.subagent && !parentOf(agent)
     && !agent.background && !agent.activeTurn && !agent.pendingPermissions?.length && agent.attentionReason !== "permission"
-    && !(Array.isArray(agent.waitingOn) ? agent.waitingOn.length : agent.waitingOn)
+    && !(agent.backgroundWork?.runningCount ?? agent.backgroundWork?.count) && (!hasWaits(agent) || checkNotice)
     && (agent.status === "error" || agent.status === "idle"));
 }
 
-export function sessionKey(agent: Snapshot) {
-  return JSON.stringify([agent.id, agent.workspaceId, agent.provider, agent.model, agent.usageScopeKey,
+function sessionKey(agent: Snapshot, scope?: string | null) {
+  return JSON.stringify([agent.id, agent.workspaceId, agent.provider, agent.model, scope,
     agent.thinkingOptionId, agent.currentModeId, agent.lastUserMessageAt, agent.status, agent.lastError]);
+}
+
+const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+export function usageScopeHash(agent: Snapshot) {
+  return agent.usageScopeKey ? digest(agent.usageScopeKey) : undefined;
 }
 
 export function quotaStop(agent: Snapshot, tail?: { type: string; message: string; timestamp: string }) {
@@ -90,7 +110,9 @@ export function quotaStop(agent: Snapshot, tail?: { type: string; message: strin
   const failure = agent.status === "error" ? agent.lastError?.trim() : "";
   const message = failure || tail?.message.trim() || "";
   if (!message || message.length > 1800 || excluded.test(message) || !exhausted.test(message)) return null;
-  if (!failure && tail?.type === "assistant_message") {
+  const confirmedReset = tail?.type === "assistant_message" && isAntigravity(agent.provider) && antigravityReset.test(message);
+  if (hasWaits(agent) && !confirmedReset) return null;
+  if (!failure && tail?.type === "assistant_message" && !confirmedReset) {
     const prefix = providerNotice.exec(message);
     if (!prefix || message.length > 580) return null;
     const suffix = message.slice(prefix[0].length).trim();
@@ -99,17 +121,28 @@ export function quotaStop(agent: Snapshot, tail?: { type: string; message: strin
   const stoppedAt = Date.parse((failure ? agent.updatedAt : tail?.timestamp) ?? "");
   const lastUser = Date.parse(agent.lastUserMessageAt!);
   if (!Number.isFinite(stoppedAt) || !Number.isFinite(lastUser) || lastUser > stoppedAt) return null;
-  const token = createHash("sha256").update(JSON.stringify([sessionKey(agent), message,
-    failure ? null : stoppedAt])).digest("hex");
+  // Paseo omits usageScopeKey from stored agents after idle runtime collection.
+  // Pin known account/session identities separately from the durable stop token.
+  const tokenFor = (scope?: string | null) => digest(JSON.stringify([sessionKey(agent, scope), message,
+    failure ? null : stoppedAt]));
+  const stableToken = tokenFor();
+  const session = agent.persistence?.sessionId;
   return { agentId: agent.id, workspaceId: agent.workspaceId!, provider: agent.provider, model: agent.model ?? null,
-    lastUserMessageAt: agent.lastUserMessageAt!, token, stoppedAt, resetAt: resetTime(message, stoppedAt) };
+    stableToken, token: agent.usageScopeKey ? tokenFor(agent.usageScopeKey) : stableToken,
+    scopeHash: usageScopeHash(agent),
+    sessionHash: session ? digest(session) : undefined,
+    lastUserMessageAt: agent.lastUserMessageAt!, stoppedAt, resetAt: resetTime(message, stoppedAt) };
+}
+
+export function snapshotKey(agent: Snapshot) {
+  return JSON.stringify([sessionKey(agent), agent.persistence?.sessionId]);
 }
 
 export function quotaWindows(provider: string, model: string | null, quotas: TowerQuota[]) {
   const matches = quotas.filter(quota => quota.provider === provider);
   if (matches.length !== 1 || matches[0].status !== "available") return [];
   const windows = matches[0].windows.filter(window => !window.unlimited);
-  if (provider !== "better-paseo-antigravity" && provider !== "antigravity") return windows.filter(window => !window.label.includes("·"));
+  if (!isAntigravity(provider)) return windows.filter(window => !window.label.includes("·"));
   const family = model?.toLowerCase().match(/^(gemini|claude|gpt)\b/)?.[1];
   return windows.filter(window => {
     const [group, period] = window.label.split("·");

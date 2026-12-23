@@ -1,7 +1,7 @@
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useRpc, useSettings } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
-import { ScrollView } from "@getpaseo/plugin/client/ui";
+import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useRef, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import { arrangeQuotas, saveQuotaLayout } from "../shared/quota-layout";
@@ -183,8 +183,11 @@ export function SubscriptionQuotas({ hostId, config, settings, colors, compact }
     enabled: settings.status === "ready",
     networkMode: "always",
     gcTime: 0,
-    staleTime: 60_000,
-    refetchInterval: settings.status === "ready" && editing === settings.revision ? false : 60_000,
+    staleTime: 5_000,
+    refetchInterval: settings.status === "ready" && editing === settings.revision ? false : config.quotaRefreshSeconds * 1_000,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: true,
+    refetchOnReconnect: true,
     retry: false,
   });
   const refreshDisabled = settings.status !== "ready" || settings.saving || editing === revision || query.isFetching;
@@ -221,6 +224,12 @@ export function SubscriptionQuotas({ hostId, config, settings, colors, compact }
         <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 16, fontWeight: "700" }}>
           {t("tower.subscriptions")}
         </Text>
+        {settings.status === "ready" && editing !== settings.revision && !settings.saving ? <Pressable accessibilityRole="button"
+          accessibilityLabel={config.showAccountNames ? t("tower.hideAccountNames") : t("tower.showAccountNames")}
+          hitSlop={6} onPress={() => void settings.save({ ...config, showAccountNames: !config.showAccountNames }, settings.revision)}
+          style={{ padding: 3 }}>
+          <Icon name={config.showAccountNames ? "eye" : "eye-off"} size={16} color={colors.foregroundMuted} />
+        </Pressable> : null}
         <Pressable accessibilityRole="button" accessibilityLabel={t("tower.refreshQuotas")} hitSlop={6}
           accessibilityState={{ disabled: refreshDisabled, busy: query.isFetching }}
           disabled={refreshDisabled} onPress={refresh}>

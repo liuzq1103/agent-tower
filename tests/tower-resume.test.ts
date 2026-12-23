@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createResumeService } from "../server/tower-resume";
+import { defaultResumePrompt, resumeProjectRpc, resumeSetRpc } from "../shared/tower-resume";
 import { DAY, quotaStop, resetTime } from "../server/quota-stop";
 import { activeRows } from "../shared/tower-calls";
 import { filterActivity, reviewItems } from "../shared/tower-review";
@@ -10,7 +11,9 @@ import type { DashboardAgent } from "../shared/agent-tree";
 
 const epoch = Date.parse("2026-12-16T05:00:00Z");
 const provider = "better-paseo-antigravity";
+const rule = { projectId: "alpha", enabled: true, delayMinutes: 0, prompt: "", revision: 0, include: [] };
 const notice = "Cloud Code Assist API error (429): Individual quota reached. Resets in 2h 3m.";
+const agyNotice = "\n\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h55m37s.";
 const base = {
   id: "one", workspaceId: "first", provider, model: "gemini-pro", labels: {}, status: "error",
   updatedAt: new Date(epoch).toISOString(), createdAt: new Date(epoch - DAY).toISOString(),
@@ -24,30 +27,347 @@ afterEach(async () => {
 async function setup() {
   const root = await mkdtemp(join(tmpdir(), "tower-resume-"));
   roots.push(root);
-  const agents: (DashboardAgent & { lastError?: string })[] = [
+  const agents: (DashboardAgent & { lastError?: string; waitingOn?: number })[] = [
     { ...base }, { ...base, id: "two", workspaceId: "second", model: "claude-sonnet" },
     { ...base, id: "three", status: "running" },
   ];
   let time = epoch;
   const clock = () => time;
   const send = vi.fn(async (_id: string) => {});
+  const messages: string[] = [];
+  const workspaces = [{ id: "first", projectId: "alpha" }, { id: "second", projectId: "beta" },
+    { id: "third", projectId: "alpha" }];
   const listUsage = vi.fn(async () => ({ providers: [] as unknown[], fetchedAt: new Date(time).toISOString() }));
   type Page = { entries: unknown[]; hasOlder?: boolean; startCursor?: { epoch: string; seq: number }; hasNewer?: boolean };
   const timeline = vi.fn(async (): Promise<Page> => ({ entries: [] }));
-  const api = { providers: { listUsage }, agents: {
+  const api = { workspaces: {
+    list: async ({ page }: { page: { cursor?: string } }) => ({
+      entries: page.cursor ? workspaces.slice(1) : workspaces.slice(0, 1),
+      pageInfo: { nextCursor: page.cursor ? null : "next" },
+    }),
+  }, providers: { listUsage }, agents: {
     list: async () => ({ entries: agents.map(agent => ({ agent })), pageInfo: { nextCursor: null } }),
     ref: (id: string) => ({
       refresh: async () => ({ agent: agents.find(agent => agent.id === id) }),
       timeline: { refetch: timeline },
-      send: async () => send(id),
+      send: async (message: string) => { messages.push(message); await send(id); },
     }),
   } } as unknown as Parameters<ReturnType<typeof createResumeService>["list"]>[0];
   const service = createResumeService(root, clock);
   const selection = { agentId: base.id, token: quotaStop(base)!.token, enabled: true };
-  return { service, root, api, agents, selection, send, listUsage, timeline, clock, advance: (seconds = 7500) => { time += seconds * 1000; } };
+  return { service, root, api, agents, workspaces, selection, send, messages, listUsage, timeline, clock,
+    advance: (seconds = 7500) => { time += seconds * 1000; } };
 }
 
+describe("project auto-resume", () => {
+  it.each([10, 60])("keeps an overnight stop through runtime collection and a reload (delay %i)", async delayMinutes => {
+    const { service, api, root, agents, advance, send, clock, timeline } = await setup();
+    const agent = Object.assign(agents[0], { status: "running", usageScopeKey: "private-scope",
+      persistence: { sessionId: "private-session" } });
+    await service.setProject(api, { ...rule, delayMinutes });
+    advance(10);
+    Object.assign(agent, { status: "idle", lastError: undefined, updatedAt: new Date(clock()).toISOString() });
+    const remaining = delayMinutes === 10 ? "2h46m3s" : "2h35m43s";
+    timeline.mockResolvedValue({ entries: [{ timestamp: agent.updatedAt,
+      item: { type: "assistant_message", text: agyNotice.replace("1h55m37s", remaining) } }] });
+    await service.tick(api);
+    const stop = (await service.list(api)).stops[0];
+    expect(stop.state).toBe("scheduled");
+    expect(stop.dueAt).toBe(clock() + ((delayMinutes === 10 ? 9963 : 9343) + delayMinutes * 60) * 1000);
+    expect(await readFile(join(root, "agent-tower", "resumes.json"), "utf8")).not.toContain("private-");
+    service.dispose();
+    const next = createResumeService(root, clock);
+    advance(3600);
+    Reflect.deleteProperty(agent, "usageScopeKey");
+    await next.tick(api);
+    expect((await next.list(api)).stops[0]).toMatchObject({ state: "scheduled", dueAt: stop.dueAt, token: stop.token });
+    advance((stop.dueAt! - clock()) / 1000);
+    await next.tick(api);
+    expect(send).not.toHaveBeenCalled();
+    advance(30);
+    if (delayMinutes === 10) agent.usageScopeKey = "private-scope";
+    await next.tick(api);
+    await next.tick(api);
+    expect(send.mock.calls).toEqual([["one"]]);
+    expect(await next.set(api, { ...stop, revision: undefined, enabled: true })).toEqual({ changed: false });
+  });
+
+  it.each([{ usageScopeKey: "changed" }, { persistence: { sessionId: "changed" } }, { model: "different" }])(
+    "blocks a changed identity after collection %j", async change => {
+      const { service, agents, api, advance, send } = await setup();
+      const agent = Object.assign(agents[0], { usageScopeKey: "original", persistence: { sessionId: "original" } });
+      await service.set(api, { ...(await service.list(api)).stops[0], enabled: true });
+      Reflect.deleteProperty(agent, "usageScopeKey");
+      await service.tick(api);
+      Object.assign(agent, change);
+      advance();
+      await service.tick(api);
+      expect(send).not.toHaveBeenCalled();
+    });
+
+  it("rechecks a temporarily missing snapshot instead of cancelling", async () => {
+    const { service, api, selection, agents, advance, send } = await setup();
+    await service.set(api, selection);
+    const agent = agents.shift()!;
+    await service.tick(api);
+    agents.unshift(agent);
+    advance();
+    await service.tick(api);
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it("upgrades verified old reservations before collection and never revives a skipped one", async () => {
+    const { root, service, api, agents, advance, send } = await setup();
+    for (const agent of agents) Object.assign(agent, { usageScopeKey: "original" });
+    const { stops } = await service.list(api);
+    const jobs = stops.map(({ token, agentId, dueAt }, index) => ({
+      agentId, token, dueAt, createdAt: epoch, state: index ? "skipped" : "scheduled",
+    }));
+    await mkdir(join(root, "agent-tower"));
+    await writeFile(join(root, "agent-tower/resumes.json"), JSON.stringify(jobs));
+    await service.tick(api);
+    for (const agent of agents) Reflect.deleteProperty(agent, "usageScopeKey");
+    advance();
+    await service.tick(api);
+    expect(send.mock.calls).toEqual([["one"]]);
+  });
+
+  it.each([undefined, "other"])("checks a scope change at the last refresh (%s)", async scope => {
+    const { service, api, agents, advance, send } = await setup();
+    const agent = Object.assign(agents[0], { usageScopeKey: "original" });
+    await service.set(api, { ...(await service.list(api)).stops[0], enabled: true });
+    const ref = api.agents.ref;
+    let count = 0;
+    api.agents.ref = ((id: string) => {
+      const handle = ref(id);
+      const refresh = handle.refresh;
+      handle.refresh = async () => {
+        if (++count === 3) Object.assign(agent, { usageScopeKey: scope });
+        return refresh();
+      };
+      return handle;
+    }) as typeof ref;
+    advance();
+    await service.tick(api);
+    expect(send).toHaveBeenCalledTimes(scope ? 0 : 1);
+  });
+
+  it("resumes new stops across the project's workspaces and repeats for a new turn after reload", async () => {
+    const { service, api, root, agents, advance, send, messages, clock } = await setup();
+    agents[0].status = "running";
+    expect(await service.setProject(api, { ...rule, prompt: "Continue testing", delayMinutes: 10 })).toEqual({ changed: true });
+    service.dispose();
+    const next = createResumeService(root, clock);
+    advance(10);
+    agents[2].workspaceId = "third";
+    for (const agent of agents) Object.assign(agent, { status: "error", updatedAt: new Date(clock()).toISOString() });
+    await next.tick(api);
+    const { stops } = await next.list(api);
+    expect(stops.map(stop => stop.state)).toEqual(["scheduled", "available", "scheduled"]);
+    expect(stops[2]).toMatchObject({ automatic: true, delayMinutes: 10, dueAt: clock() + 7980000 });
+    advance();
+    await next.tick(api);
+    expect(send).not.toHaveBeenCalled();
+    advance(500);
+    await next.tick(api);
+    expect(send.mock.calls).toEqual([["one"], ["three"]]);
+    agents[0].lastUserMessageAt = new Date(clock()).toISOString();
+    advance(20);
+    agents[0].updatedAt = new Date(clock()).toISOString();
+    await next.tick(api);
+    advance(8000);
+    await next.tick(api);
+    await next.tick(api);
+    expect(send.mock.calls).toEqual([["one"], ["three"], ["one"]]);
+    expect(messages).toEqual(Array(3).fill("Continue testing"));
+  });
+
+  it("requires explicit inclusion of existing stops and rejects cross-project and stale edits", async () => {
+    const { service, api, agents, selection, advance, send } = await setup();
+    const { stops } = await service.list(api);
+    expect(await service.setProject(api, { ...rule, include: [selection, stops[1]] })).toEqual({ changed: false });
+    expect((await service.list(api)).rules).toEqual([]);
+    await service.setProject(api, rule);
+    expect(await service.setProject(api, { ...rule, enabled: false })).toEqual({ changed: false });
+    advance(10);
+    agents[0].updatedAt = new Date(epoch + 10000).toISOString();
+    await service.tick(api);
+    expect((await service.list(api)).stops[0].state).toBe("skipped");
+    advance();
+    await service.tick(api);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("skips one paused turn before or after planning, then accepts a manual reservation", async () => {
+    const { service, api, selection, agents, advance, send, messages, clock } = await setup();
+    await service.setProject(api, { ...rule, include: [selection], prompt: "Project" });
+    const stop = (await service.list(api)).stops[0];
+    expect(stop.state).toBe("scheduled");
+    expect(await service.set(api, { ...stop, enabled: false })).toEqual({ changed: true });
+    expect(await service.set(api, { ...stop, enabled: true })).toEqual({ changed: false });
+    advance();
+    await service.tick(api);
+    expect(send).not.toHaveBeenCalled();
+    agents[0].lastUserMessageAt = agents[0].updatedAt = new Date(clock()).toISOString();
+    const next = (await service.list(api)).stops[0];
+    expect(await service.set(api, { ...next, enabled: false })).toEqual({ changed: true });
+    await service.tick(api);
+    advance();
+    await service.tick(api);
+    expect(send).not.toHaveBeenCalled();
+    const skipped = (await service.list(api)).stops[0];
+    expect(skipped.state).toBe("skipped");
+    await service.set(api, { ...skipped, enabled: true, prompt: "Just once" });
+    await service.tick(api);
+    expect(messages).toEqual(["Just once"]);
+  });
+
+  it("accepts a skip clicked while an automatic job was being created, but rejects a stale edit", async () => {
+    const { service, api, agents, advance, send, clock } = await setup();
+    agents[0].status = "running";
+    await service.setProject(api, rule);
+    advance(1);
+    Object.assign(agents[0], { status: "error", updatedAt: new Date(clock()).toISOString() });
+    const pending = (await service.list(api)).stops[0];
+    expect(pending.state).toBe("available");
+    await service.tick(api);
+    expect(await service.set(api, { ...pending, enabled: true, prompt: "stale" })).toEqual({ changed: false });
+    expect(await service.set(api, { ...pending, enabled: false })).toEqual({ changed: true });
+    advance();
+    await service.tick(api);
+    expect(send).not.toHaveBeenCalled();
+    expect((await service.list(api)).stops[0].state).toBe("skipped");
+  });
+
+  it("rechecks the project if the workspace moves during quota verification", async () => {
+    const { service, api, selection, workspaces, listUsage, advance, send, clock } = await setup();
+    await service.setProject(api, { ...rule, include: [selection] });
+    listUsage.mockImplementationOnce(async () => {
+      workspaces[0].projectId = "beta";
+      return { providers: [], fetchedAt: new Date(clock()).toISOString() };
+    });
+    advance();
+    await service.tick(api);
+    expect(send).not.toHaveBeenCalled();
+    expect((await service.list(api)).stops[0].state).toBe("skipped");
+  });
+
+  it("disables automatic reservations while preserving manual ones in the same project", async () => {
+    const { service, api, selection, agents, advance, send } = await setup();
+    Object.assign(agents[2], { status: "error", workspaceId: "third" });
+    const { stops } = await service.list(api);
+    await service.set(api, { ...stops[2], enabled: true });
+    await service.setProject(api, { ...rule, include: [selection] });
+    await service.setProject(api, { ...rule, enabled: false, revision: 1 });
+    advance();
+    await service.tick(api);
+    expect(send.mock.calls).toEqual([["three"]]);
+    expect((await service.list(api)).stops[0].state).toBe("skipped");
+  });
+
+  it("applies changed delays from reset and can restore the default prompt for a single job", async () => {
+    const { service, api, selection, messages, advance } = await setup();
+    await service.setProject(api, { ...rule, include: [selection], delayMinutes: 30, prompt: "Project" });
+    const stop = (await service.list(api)).stops[0];
+    expect(stop).toMatchObject({ prompt: "Project", dueAt: epoch + 9180000 });
+    await service.set(api, { ...stop, enabled: true, delayMinutes: 10, prompt: "" });
+    expect((await service.list(api)).stops[0].dueAt).toBe(epoch + 7980000);
+    advance(7980);
+    await service.tick(api);
+    expect(messages).toEqual([]);
+    advance(16);
+    await service.tick(api);
+    expect(messages).toEqual([defaultResumePrompt]);
+  });
+
+  it("does not start an unknown reset delay until a fresh quota report confirms availability", async () => {
+    const { service, api, agents, advance, send, listUsage, clock } = await setup();
+    agents[0].lastError = "Individual quota reached.";
+    const stop = (await service.list(api)).stops[0];
+    await service.set(api, { ...stop, enabled: true, delayMinutes: 30 });
+    advance();
+    await service.tick(api);
+    expect((await service.list(api)).stops[0].dueAt).toBeNull();
+    listUsage.mockImplementation(async () => ({ fetchedAt: new Date(clock()).toISOString(), providers: [
+      { providerId: provider, displayName: "Antigravity", status: "available", windows: [
+        { label: "Gemini · 5h", remainingPct: 70 },
+      ] },
+    ] }));
+    await service.tick(api);
+    expect((await service.list(api)).stops[0].dueAt).toBe(clock() + 1800000);
+    advance(1790);
+    await service.tick(api);
+    expect(send).not.toHaveBeenCalled();
+    advance(30);
+    await service.tick(api);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not loop on immediate quota failures or send after a workspace changes projects", async () => {
+    const { service, api, agents, workspaces, advance, send, clock, selection } = await setup();
+    await service.setProject(api, { ...rule, include: [selection] });
+    advance();
+    await service.tick(api);
+    agents[0].lastUserMessageAt = agents[0].updatedAt = new Date(clock()).toISOString();
+    agents[0].lastError = "Individual quota reached. Resets in 1s.";
+    advance(30);
+    await service.tick(api);
+    expect((await service.list(api)).stops[0].dueAt).toBe(clock() + 270000);
+    workspaces[0].projectId = "beta";
+    advance(300);
+    await service.tick(api);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads legacy reservations and validates minutes and prompt length at the RPC boundary", async () => {
+    const { service, root, api, selection, advance, messages } = await setup();
+    for (const delayMinutes of [-1, 0.5, 1441]) {
+      expect(resumeProjectRpc.input.safeParse({ ...rule, delayMinutes }).success).toBe(false);
+    }
+    expect(resumeSetRpc.input.safeParse({ ...selection, prompt: "x".repeat(2001) }).success).toBe(false);
+    await mkdir(join(root, "agent-tower"));
+    await writeFile(join(root, "agent-tower/resumes.json"), JSON.stringify([
+      { ...selection, state: "scheduled", createdAt: epoch, dueAt: epoch + 7380000 },
+    ]));
+    advance();
+    await service.tick(api);
+    expect(messages).toEqual([defaultResumePrompt]);
+    expect((await service.list(api)).rules).toEqual([]);
+  });
+});
+
 describe("quota stops", () => {
+  it.each([
+    ["codex", "gpt-5.4"], ["claude", "claude-sonnet"], ["claude", "group/minimax-first[1m]"],
+    ["minimax", "MiniMax-M4"], ["antigravity", "gemini-pro"], [provider, "gemini-pro-orchestrator"],
+  ])("resumes %s / %s on an explicit timed usage stop", async (providerId, model) => {
+    const { service, api, agents, advance, send } = await setup();
+    Object.assign(agents[0], { provider: providerId, model, lastError: "Usage limit reached. Resets in 5h." });
+    const stop = (await service.list(api)).stops[0];
+    expect(stop).toMatchObject({ agentId: base.id, provider: providerId, model, dueAt: epoch + 18000000 });
+    await service.setProject(api, { ...rule, include: [stop] });
+    advance(17999);
+    await service.tick(api);
+    expect(send).not.toHaveBeenCalled();
+    advance(30);
+    await service.tick(api);
+    expect(send.mock.calls).toEqual([[base.id]]);
+  });
+
+  it("does not assume a separate MiniMax report belongs to an untimed Claude routing group", async () => {
+    const { service, api, agents, advance, send, listUsage, clock } = await setup();
+    Object.assign(agents[0], { provider: "claude", model: "group/minimax-first[1m]", lastError: "Usage limit reached." });
+    const stop = (await service.list(api)).stops[0];
+    await service.setProject(api, { ...rule, include: [stop] });
+    advance();
+    listUsage.mockResolvedValue({ fetchedAt: new Date(clock()).toISOString(), providers: [
+      { providerId: "minimax", displayName: "MiniMax", status: "available", windows: [{ label: "5h", remainingPct: 90 }] },
+    ] });
+    await service.tick(api);
+    expect(send).not.toHaveBeenCalled();
+    expect((await service.list(api)).stops[0].state).toBe("scheduled");
+  });
+
   it("recognizes a renewable limit with a verifiable time", () => {
     expect(resetTime("Usage limit reached at 2026-12-16T05:00:00Z. Resets in 2 hours.", epoch)).toBe(epoch + 7200000);
     expect(resetTime("Usage limit reached at 2026-12-16T05:00:00Z.", epoch)).toBeNull();
@@ -178,6 +498,40 @@ describe("quota stops", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it.each([0, 1])("keeps an idle Antigravity quota stop in Active with waitingOn=%i", async waitingOn => {
+    const { service, api, agents, timeline, advance, send } = await setup();
+    const agent = agents[0] = { ...agents[0], model: "gemini-pro-orchestrator", status: "idle", lastError: undefined, waitingOn };
+    timeline.mockResolvedValue({ entries: [{ timestamp: base.updatedAt, item: { type: "assistant_message", text: agyNotice } }] });
+    const stop = (await service.list(api)).stops.find(row => row.agentId === agent.id);
+    expect(stop).toMatchObject({ state: "available", dueAt: epoch + 6937000 });
+    const rows = activeRows([{ ...agent, quotaStop: stop }], new Map(), epoch);
+    expect(filterActivity(rows, "First", "limited", "")).toHaveLength(1);
+    await service.tick(api);
+    expect(send).not.toHaveBeenCalled();
+    expect(await service.set(api, { ...stop!, enabled: true })).toEqual({ changed: true });
+    advance(6937);
+    await service.tick(api);
+    expect(send).not.toHaveBeenCalled();
+    advance(30);
+    await service.tick(api);
+    await service.tick(api);
+    expect(send.mock.calls).toEqual([["one"]]);
+  });
+
+  it("does not treat ordinary replies or active background work as a paused Antigravity task", () => {
+    const agent = { ...base, status: "idle", lastError: undefined, waitingOn: 1 };
+    const tail = { type: "assistant_message", timestamp: base.updatedAt, message: agyNotice };
+    for (const message of [agyNotice + " This is an example.", agyNotice.replace("Please upgrade", "Please change"),
+      "Waiting for an agent.", "Usage limit reached."]) {
+      expect(quotaStop(agent, { ...tail, message })).toBeNull();
+    }
+    for (const extra of [{ backgroundWork: { runningCount: 1 } }, { backgroundWork: { count: 1 } },
+      { waitingOn: ["pending"] }, { provider: "other" }, { activeTurn: { turnId: "live", startedAt: null } },
+      { pendingPermissions: [{}] }]) {
+      expect(quotaStop({ ...agent, ...extra }, tail)).toBeNull();
+    }
+  });
+
   it("recognizes the final ACP notice in idle sessions but drops it after a new prompt", async () => {
     const { service, api, agents, timeline, advance, send } = await setup();
     agents[0].status = "idle";
@@ -232,7 +586,7 @@ describe("quota stops", () => {
     agents[0].status = "idle";
     timeline.mockImplementation(async () => {
       const saved = await readFile(join(root, "agent-tower/resumes.json"), "utf8").catch(() => "[]");
-      if (JSON.parse(saved)[0]?.state === "unconfirmed") {
+      if (JSON.parse(saved).jobs?.[0]?.state === "unconfirmed") {
         agents[0] = { ...agents[0], status: "running", activeTurn: { turnId: "new", startedAt: base.updatedAt } };
       }
       return { entries: [{ timestamp: base.updatedAt, item: { type: "assistant_message", text: notice } }] };
@@ -267,7 +621,7 @@ describe("quota stops", () => {
       const refresh = handle.refresh;
       handle.refresh = async () => {
         const jobs = JSON.parse(await readFile(join(root, "agent-tower/resumes.json"), "utf8"));
-        return jobs[0]?.state === "unconfirmed" ? null : refresh();
+        return jobs.jobs[0]?.state === "unconfirmed" ? null : refresh();
       };
       return handle;
     });

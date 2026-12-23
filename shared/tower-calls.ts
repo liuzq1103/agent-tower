@@ -6,6 +6,7 @@ const callSchema = z.object({
   id: z.string(),
   agentId: z.string(),
   provider: z.string(),
+  accountName: z.string().max(36).optional(),
   requestedModel: z.string().nullable(),
   model: z.string().nullable(),
   effort: z.string().nullable(),

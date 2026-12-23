@@ -3,7 +3,7 @@ import { z } from "zod";
 import { isInFlight, type TowerCall, type TowerCalls } from "../shared/tower-calls";
 import { collectPages } from "../shared/tower-pages";
 import type { TowerSettings } from "../shared/tower-settings";
-import { magpieJson } from "./tower-usage";
+import { magpieJson, shortAccount } from "./tower-usage";
 
 type Paseo = PluginHandlerContext["paseo"];
 type Agent = Awaited<ReturnType<Paseo["agents"]["list"]>>["entries"][number]["agent"];
@@ -25,7 +25,7 @@ const routeSchema = z.object({
   estTok: optionalNumber,
   tokens: optionalNumber,
   out: optionalNumber,
-  order: z.array(z.object({ id: z.string(), provider: optionalText })).optional(),
+  order: z.array(z.object({ id: z.string(), provider: optionalText, who: z.unknown().optional() })).optional(),
   tries: z.array(z.object({ id: z.string(), model: optionalText, served: optionalText, effort: optionalText })).optional(),
 });
 const traceSchema = z.object({ routes: z.array(z.unknown()) });
@@ -33,7 +33,8 @@ const publicCode = (value: string | null | undefined) =>
   value && value.length <= 120 && /^[a-z0-9][a-z0-9./_:\-+\[\]]*$/i.test(value) && !/^sk-/i.test(value) ? value : null;
 const counter = (n: number | null | undefined) => typeof n === "number" && n >= 0 ? n : null;
 
-export function correlateTrace(payload: unknown, agents: ReadonlyArray<Pick<Agent, "id" | "persistence">>): TowerCall[] {
+export function correlateTrace(payload: unknown, agents: ReadonlyArray<Pick<Agent, "id" | "persistence">>,
+  showAccountNames = false): TowerCall[] {
   const owners = new Map<string, string | null>();
   for (const { id, persistence } of agents) {
     for (const key of [id, persistence?.sessionId]) {
@@ -56,13 +57,20 @@ export function correlateTrace(payload: unknown, agents: ReadonlyArray<Pick<Agen
     const startedAt = Date.parse(row.time);
     if (!agentId || !Number.isFinite(startedAt)) continue;
     const attempt = row.tries?.at(-1);
-    const routedProvider = attempt && row.order?.find((candidate) => candidate.id === attempt.id)?.provider;
-    const provider = publicCode(routedProvider ?? row.provider);
+    const matches = attempt?.id ? row.order?.filter(candidate => candidate.id === attempt.id) : undefined;
+    const destination = matches?.length === 1 ? matches[0] : undefined;
+    const provider = publicCode(destination?.provider ?? row.provider);
     if (!provider) continue;
+    // Only use Magpie's account field. Key names, key ids and fallback candidates aren't identities.
+    const who = destination?.who;
+    const accountName = showAccountNames && typeof who === "string" && who !== attempt?.id
+      && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(who) && !/^(sk-|key-|token-|ghp_|github_pat_)/i.test(who)
+      ? shortAccount(who) : null;
     const call: TowerCall = {
       id: String(row.id),
       agentId,
       provider,
+      ...(accountName && { accountName }),
       requestedModel: publicCode(row.model),
       model: publicCode(row.served || attempt?.served || (attempt?.model && !row.done ? attempt.model : null)),
       effort: publicCode(attempt?.effort ?? row.effort),
@@ -97,7 +105,7 @@ export function createCallsReader(fetcher: typeof fetch = fetch) {
         void read.catch(() => { if (identity?.read === read) identity = undefined; });
       }
       const [trace, agents] = await Promise.all([magpieJson(settings.magpiePort, fetcher)("/v1/magpie/trace"), identity.read]);
-      return { status: "available", calls: correlateTrace(trace, agents) };
+      return { status: "available", calls: correlateTrace(trace, agents, settings.showAccountNames) };
     } catch {
       return { status: "unavailable", calls: [] };
     }

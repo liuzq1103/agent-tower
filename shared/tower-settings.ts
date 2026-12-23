@@ -25,6 +25,7 @@ export const towerSettings = defineSettings({
     graceMinutes: z.number().int().min(GRACE_MIN_MINUTES).max(GRACE_MAX_MINUTES).default(DEFAULT_GRACE_MINUTES),
     magpieEnabled: z.boolean().default(false),
     magpiePort: z.number().int().min(1).max(65535).default(3425),
+    quotaRefreshSeconds: z.number().int().min(15).max(300).default(30),
     language: z.enum(languages).default("auto"),
     quotaSource: z.enum(quotaSources).default("auto"),
     quotaLayout: z.array(z.object({
@@ -34,8 +35,10 @@ export const towerSettings = defineSettings({
     quotaLayoutSeed: z.string().regex(/^[0-9a-f]{32}$/).optional(),
     showAccountNames: z.boolean().default(true),
     showApprovals: z.boolean().default(true),
+    autoAllowProjects: z.array(z.string().min(1).max(512)).default([]),
     animate: z.boolean().default(true),
     refreshSeconds: z.number().int().min(2).max(30).default(3),
+    ignoredHosts: z.array(z.string().trim().min(1).max(256)).max(100).default([]),
     externalQuotaFeed: z.string().trim().max(2048).refine((value) => !value || externalQuotaUrl(value) !== null).default(""),
   }),
 });
