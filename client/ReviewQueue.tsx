@@ -1,4 +1,4 @@
-import type { PaseoApi } from "@getpaseo/client";
+import type { PaseoApi } from "./activity-hosts";
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";

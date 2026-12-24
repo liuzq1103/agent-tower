@@ -1,6 +1,6 @@
 {
   "name": "@liuzq1103/agent-tower",
-  "version": "0.0.9",
+  "version": "0.0.10",
   "license": "MIT",
   "description": "Review tool requests, monitor agents, model routes and quotas, and optionally show usage in an iPhone Scriptable widget.",
   "repository": {

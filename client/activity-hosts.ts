@@ -1,9 +1,12 @@
-import type { HostSummary, PaseoApi } from "@getpaseo/client";
-import type { PluginHostSummary } from "@getpaseo/plugin/client";
+import type { PluginHostSummary, usePaseo } from "@getpaseo/plugin/client";
 import type { DashboardAgent } from "../shared/agent-tree";
 import type { QuotaStop } from "../shared/tower-resume";
 import type { ProjectSection } from "./resume-projects";
 
+// The client loader resolves even type-only imports. Use the injected SDK so
+// Git and npm installations work without a local @getpaseo/client package.
+export type PaseoApi = ReturnType<typeof usePaseo>;
+type HostSummary = Awaited<ReturnType<PaseoApi["hosts"]["list"]>>["hosts"][number];
 type DirectoryEntry = Pick<HostSummary, "serverId" | "label" | "enabled" | "status">;
 export type RemoteHost = {
   id: string;

@@ -1,9 +1,8 @@
-import type { PaseoApi } from "@getpaseo/client";
 import { getPaseoClient, useHosts } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
 import { Component, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { QuotaStop } from "../shared/tower-resume";
-import { projectSections, remoteHosts, watchRemote, type RemoteHost } from "./activity-hosts";
+import { projectSections, remoteHosts, watchRemote, type PaseoApi, type RemoteHost } from "./activity-hosts";
 import { useHostActivity } from "./AgentDashboard";
 
 const useConfiguredHosts = typeof useHosts === "function" ? useHosts : () => [];
