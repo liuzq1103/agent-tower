@@ -86,13 +86,21 @@ function hasWaits(agent: Snapshot) {
   return Array.isArray(agent.waitingOn) ? agent.waitingOn.length > 0 : Boolean(agent.waitingOn);
 }
 
+function inactiveMain(agent: Snapshot) {
+  return Boolean(agent.workspaceId && agent.lastUserMessageAt && !agent.archivedAt && !agent.subagent && !parentOf(agent)
+    && !agent.background && !agent.activeTurn && !agent.pendingPermissions?.length && agent.attentionReason !== "permission"
+    && !(agent.backgroundWork?.runningCount ?? agent.backgroundWork?.count));
+}
+
+export function inactiveSession(agent: Snapshot) {
+  return (agent.status === "closed" || agent.status === "idle") &&
+    !!agent.persistence?.sessionId && inactiveMain(agent) && !hasWaits(agent);
+}
+
 export function stoppedAgent(agent: Snapshot) {
   const checkNotice = agent.status === "idle" && isAntigravity(agent.provider) &&
     typeof agent.waitingOn === "number" && Number.isSafeInteger(agent.waitingOn) && agent.waitingOn > 0;
-  return Boolean(agent.workspaceId && agent.lastUserMessageAt && !agent.archivedAt && !agent.subagent && !parentOf(agent)
-    && !agent.background && !agent.activeTurn && !agent.pendingPermissions?.length && agent.attentionReason !== "permission"
-    && !(agent.backgroundWork?.runningCount ?? agent.backgroundWork?.count) && (!hasWaits(agent) || checkNotice)
-    && (agent.status === "error" || agent.status === "idle"));
+  return inactiveMain(agent) && (!hasWaits(agent) || checkNotice) && (agent.status === "error" || agent.status === "idle");
 }
 
 function sessionKey(agent: Snapshot, scope?: string | null) {
@@ -131,6 +139,7 @@ export function quotaStop(agent: Snapshot, tail?: { type: string; message: strin
     stableToken, token: agent.usageScopeKey ? tokenFor(agent.usageScopeKey) : stableToken,
     scopeHash: usageScopeHash(agent),
     sessionHash: session ? digest(session) : undefined,
+    idleUpdatedAt: agent.status === "idle" ? agent.updatedAt ?? undefined : undefined,
     lastUserMessageAt: agent.lastUserMessageAt!, stoppedAt, resetAt: resetTime(message, stoppedAt) };
 }
 

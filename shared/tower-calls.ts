@@ -8,6 +8,7 @@ const callSchema = z.object({
   provider: z.string(),
   accountName: z.string().max(36).optional(),
   requestedModel: z.string().nullable(),
+  modelSource: z.enum(["served", "target"]).optional(),
   model: z.string().nullable(),
   effort: z.string().nullable(),
   state: z.enum(["requesting", "answering", "completed", "failed"]),
@@ -30,6 +31,21 @@ export type TowerCall = z.output<typeof callSchema>;
 export type TowerCalls = z.output<typeof towerCallsRpc.output>;
 
 export const isInFlight = (call: TowerCall) => call.state === "requesting" || call.state === "answering";
+
+export function paseoModel(agent: DashboardAgent) {
+  const info = agent.runtimeInfo;
+  if (typeof info?.model === "string" && info.model.trim() &&
+      (!info.provider || info.provider === agent.provider) &&
+      (!info.sessionId || !agent.persistence?.sessionId || info.sessionId === agent.persistence.sessionId)) {
+    return { model: info.model.trim(), source: "tower.runtimeModel" as const };
+  }
+  return { model: agent.model || null, source: agent.subagent ? "tower.childModel" as const : "tower.configuredRoute" as const };
+}
+
+export function activityFlow(agent: DashboardAgent, calls: readonly TowerCall[]) {
+  if (agentActivity(agent) !== "working") return "static";
+  return calls.some(isInFlight) ? "gateway" : "agent";
+}
 
 const RETURN_WINDOW_MS = 8_000;
 
@@ -56,8 +72,14 @@ export function activeRows(agents: readonly DashboardAgent[], byAgent: ReadonlyM
   });
 }
 
+// The narrow project card already uses a stacked route and wrapping controls.
+// Share the same gap with the view so column selection and actual layout agree.
+export const PROJECT_GAP = 12;
+const MIN_PROJECT_WIDTH = 288;
+
 export function projectColumns(projectCount: number, width: number): number {
-  return Math.max(1, Math.min(projectCount, width >= 1510 ? 3 : width >= 990 ? 2 : 1));
+  const fit = Math.floor((width + PROJECT_GAP) / (MIN_PROJECT_WIDTH + PROJECT_GAP));
+  return Math.max(1, Math.min(projectCount, 3, fit));
 }
 
 export function orchestrationGroups<Row extends { agent: DashboardAgent }>(rows: readonly Row[], agents: readonly DashboardAgent[]) {

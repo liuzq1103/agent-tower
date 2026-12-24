@@ -1,7 +1,7 @@
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon, Modal, TextInput } from "@getpaseo/plugin/client/ui";
 import { useMemo, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, Switch, Text, View } from "react-native";
 import type { ProjectRule } from "../shared/tower-resume";
 import { useTowerTranslation } from "./i18n";
 import { ProjectResumeEditor } from "./QuotaResume";
@@ -14,7 +14,8 @@ type Props = {
   rules: Map<string, ProjectRule>;
   initialProject?: string;
   unavailable: boolean;
-  autoAllow?: { ids: string[]; saving: boolean; save: (ids: string[]) => Promise<boolean> };
+  autoAllow?: { ids: string[]; files: string[]; progress: string[]; saving: boolean;
+    save: (scope: "files" | "progress", ids: string[]) => Promise<boolean> };
   close: () => void;
 };
 
@@ -62,21 +63,27 @@ export function ResumeSettings({ hostId, colors, sections, rules, initialProject
           </View>
           {project?.duplicate ? <Text style={muted}>{project.id}</Text> : null}
           {project && autoAllow ? <>
-            <Text style={{ color: colors.foreground, fontSize: 14, lineHeight: 21 }}>{t("tower.autoAllowScope")}</Text>
+            {(["files", "progress"] as const).map(scope => {
+              const ids = autoAllow[scope];
+              const enabled = ids.includes(project.id);
+              const label = t(scope === "files" ? "tower.autoAllowFiles" : "tower.autoAllowProgress");
+              return <View key={scope} style={{ ...row, padding: 12, borderRadius: 9, backgroundColor: colors.surface1 }}>
+                <View style={{ flex: 1, gap: 4 }}>
+                  <Text style={{ color: colors.foreground, fontSize: 14, fontWeight: "600" }}>{label}</Text>
+                  <Text style={{ ...muted, lineHeight: 18 }}>{scope === "files"
+                    ? "Claude · Read / Better Paseo Antigravity · view_file" : "Codex · paseo.progress_show"}</Text>
+                </View>
+                <Switch accessibilityLabel={label} value={enabled} disabled={autoAllow.saving || (unavailable && !enabled)}
+                  onValueChange={async value => {
+                    if (value === enabled || autoAllow.saving || (value && unavailable)) return;
+                    setFailed(false);
+                    const next = value ? [...ids, project.id] : ids.filter(id => id !== project.id);
+                    if (!await autoAllow.save(scope, next).catch(() => false)) setFailed(true);
+                  }} />
+              </View>;
+            })}
             <Text style={{ ...muted, lineHeight: 18 }}>{t("tower.autoAllowLimits")}</Text>
             {failed ? <Text accessibilityRole="alert" style={{ color: colors.statusDanger }}>{t("tower.settingsError")}</Text> : null}
-            <Pressable accessibilityRole="button" disabled={autoAllow.saving || (unavailable && !project.enabled)}
-              style={{ padding: 12, borderRadius: 9, alignItems: "center", backgroundColor: colors.accent,
-                opacity: autoAllow.saving || (unavailable && !project.enabled) ? 0.5 : 1 }}
-              onPress={async () => {
-                const ids = project.enabled ? autoAllow.ids.filter(id => id !== project.id) : [...autoAllow.ids, project.id];
-                if (await autoAllow.save(ids).catch(() => false)) leaveEditor();
-                else setFailed(true);
-              }}>
-              <Text style={{ color: colors.accentForeground, fontSize: 14, fontWeight: "600" }}>
-                {t(project.enabled ? "tower.autoAllowDisable" : "tower.autoAllowEnable")}
-              </Text>
-            </Pressable>
           </> : project ? <ProjectResumeEditor key={project.id} projectId={project.id} agents={project.agents} rule={project.rule}
             colors={colors} hostId={hostId} close={leaveEditor} unavailable={unavailable} />
             : <Text style={{ color: colors.statusWarning }}>{t("tower.resumeChanged")}</Text>}

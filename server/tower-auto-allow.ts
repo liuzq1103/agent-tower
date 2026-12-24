@@ -7,7 +7,7 @@ import { respondOnce, reviewItems } from "../shared/tower-review";
 
 type Paseo = PluginHandlerContext["paseo"];
 type Event = { agent: { id: string; workspaceId: string | null; provider: string; cwd: string }; request: unknown };
-type ReadPolicy = () => Promise<readonly string[]>;
+type ReadPolicy = (scope: "files" | "progress") => Promise<readonly string[]>;
 
 const line = z.number().int().nonnegative().optional();
 const claudeRead = z.strictObject({ file_path: z.string(), offset: line, limit: line, pages: z.string().optional() });
@@ -17,14 +17,27 @@ const requestSchema = z.object({
   mcp: z.null().optional(), detail: z.object({ type: z.literal("read"), filePath: z.string() }).nullable().optional(),
 });
 
+const progressRequest = z.object({
+  id: z.string().min(1), provider: z.literal("codex"), kind: z.literal("tool"),
+  name: z.literal("paseo.progress_show"),
+  mcp: z.strictObject({ server: z.literal("paseo"), tool: z.literal("progress_show") }),
+  metadata: z.object({ serverName: z.literal("paseo"), threadId: z.string().min(1) }),
+  description: z.literal('Allow the paseo MCP server to run tool "progress_show"?'),
+});
+
 function readTarget(raw: unknown, provider: string) {
+  if (provider === "codex") {
+    const parsed = progressRequest.safeParse(raw);
+    if (parsed.success) return { scope: "progress" as const, id: parsed.data.id, threadId: parsed.data.metadata.threadId };
+    return;
+  }
   const parsed = requestSchema.safeParse(raw);
   if (!parsed.success || parsed.data.provider !== provider) return;
   const { id, name, input, detail } = parsed.data;
   const path = provider === "claude" && name === "Read" ? claudeRead.safeParse(input).data?.file_path
     : provider === "better-paseo-antigravity" && name === "view_file" ? gravityRead.safeParse(input).data?.AbsolutePath : undefined;
   if (!path || (detail && detail.filePath !== path)) return;
-  return { id, path };
+  return { scope: "files" as const, id, path };
 }
 
 const sensitive = /(?:^\.|secret|password|passwd|token|credential|private|api[-_]?key|^id_(rsa|ed25519)|^node_modules$|^env$|\.env(?:\.|$)|\.(?:key|pem|pfx|p12|keystore|kdbx|jks|crt|der)$)/i;
@@ -58,7 +71,7 @@ export function createAutoAllow(readPolicy: ReadPolicy) {
     if (seen.has(key)) return;
     seen.add(key);
     if (seen.size > 2048) seen.delete(seen.values().next().value!);
-    const policy = await readPolicy();
+    const policy = await readPolicy(target.scope);
     if (!policy.length || disposed) return;
     const workspaces = async () => (await collectPages(cursor => paseo.workspaces.list({ page: { limit: 100, cursor } })))
       .find(item => item.id === agent.workspaceId && !item.archivingAt && !item.background && !item.internal);
@@ -70,17 +83,21 @@ export function createAutoAllow(readPolicy: ReadPolicy) {
     if (!snapshot || snapshot.id !== agent.id || snapshot.provider !== agent.provider || snapshot.archivedAt ||
         snapshot.workspaceId !== agent.workspaceId || snapshot.cwd !== agent.cwd || !snapshot.activeTurn?.turnId) return;
     const pending = snapshot.pendingPermissions?.find(candidate => candidate.id === target.id);
-    if (readTarget(pending, agent.provider)?.path !== target.path) return;
+    const verified = readTarget(pending, agent.provider);
+    if (!verified || verified.scope !== target.scope || verified.path !== target.path) return;
+    if (target.scope === "progress" && (verified.threadId !== target.threadId ||
+        snapshot.persistence?.sessionId !== target.threadId)) return;
     const item = reviewItems(snapshot).find(entry => entry.requestId === target.id);
     if (!item?.actionable || (agent.provider !== "claude" && !item.actions?.allow)) return;
-    if (!await regularProjectFile(workspace.workspaceDirectory, target.path)) return;
+    if (target.scope === "files" && !await regularProjectFile(workspace.workspaceDirectory, target.path)) return;
     const current = await workspaces();
     if (current?.projectId !== workspace.projectId || current.workspaceDirectory !== workspace.workspaceDirectory) return;
     await respondOnce({
       refresh: async () => {
         const live = await ref.refresh();
         if (!live || live.agent.cwd !== agent.cwd || live.agent.archivedAt ||
-            !(await readPolicy()).includes(workspace.projectId)) return null;
+            (target.scope === "progress" && live.agent.persistence?.sessionId !== target.threadId) ||
+            !(await readPolicy(target.scope)).includes(workspace.projectId)) return null;
         return live;
       },
       respondToPermission: options => ref.respondToPermission(options),

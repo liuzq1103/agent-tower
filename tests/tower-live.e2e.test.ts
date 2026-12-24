@@ -4,12 +4,16 @@ import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { displayFromSettings, orderAllCards, selectAndOrderCards } from "../server/widget/collector";
+import { followsDashboard, widgetSettings } from "../shared/widget/settings";
+import { getStatusRpc, tokenSummaryRpc } from "../shared/widget/rpc";
 import { towerSettings } from "../shared/tower-settings";
+import { proxySummary, testableNode, towerProxyRpc } from "../shared/tower-proxy";
 import { towerRoutingRpc } from "../shared/tower-routing";
 import { towerSubscriptionsRpc } from "../shared/tower-usage";
 import { resumeListRpc, resumeProjectRpc } from "../shared/tower-resume";
 import { activeRows, towerCallsRpc } from "../shared/tower-calls";
-import { arrangeQuotas, saveQuotaLayout } from "../shared/quota-layout";
+import { arrangeQuotas, dashboardCards, saveQuotaLayout } from "../shared/quota-layout";
 import { collectPages } from "../shared/tower-pages";
 
 // Run only against a local daemon with AgentTower installed.
@@ -39,6 +43,20 @@ describe.skipIf(!url)("installed AgentTower", () => {
     const plugin = catalog.find(({ id }) => id === "agent-tower");
     expect(installed.find(({ id }) => id === "agent-tower")?.name).toBe("AgentTower");
     expect(plugin?.clientBundle).toContain("tower-active");
+    expect(plugin?.clientBundle).toContain("tower-iphone-widget");
+    expect(plugin?.clientBundle).toContain("tower.iphoneWidget");
+    expect(plugin?.clientBundle).toContain("widget.status");
+    expect(plugin?.clientBundle).toContain("tower.tokens.read");
+    expect(plugin?.clientBundle).toContain("tower.todayUsage");
+    expect(plugin?.clientBundle).toContain("tower.quotaLabel");
+    expect(plugin?.clientBundle).toContain("tower.pinQuota");
+    expect(plugin?.clientBundle).toContain("tower.pinPeriod");
+    expect(plugin?.clientBundle).toContain("tower.proxyLabel");
+    expect(plugin?.clientBundle).toContain("tower.proxyShort");
+    expect(plugin?.clientBundle).toContain("tower.previousReading");
+    expect(plugin?.clientBundle).toContain("cards.selectedMissing");
+    expect(plugin?.clientBundle).toContain("cards.autoAdd");
+    expect(plugin?.clientBundle).not.toContain("cards.todayTokens");
     expect(plugin?.clientBundle).toContain("tower.editCards");
     expect(plugin?.clientBundle).toContain("tower.allowOnce");
     expect(plugin?.clientBundle).toContain("respondToPermission");
@@ -46,6 +64,13 @@ describe.skipIf(!url)("installed AgentTower", () => {
     expect(plugin?.clientBundle).toContain("better-paseo-antigravity");
     expect(plugin?.clientBundle).toContain("CommandLine");
     expect(plugin?.clientBundle).toContain("tower.searchActivity");
+    expect(plugin?.clientBundle).toContain("tower.resume.recent");
+    expect(plugin?.clientBundle).toContain("tower.recentSessions");
+    expect(plugin?.clientBundle).toContain("tower.proxy.read");
+    expect(plugin?.clientBundle).toContain("tower.proxy.test");
+    expect(plugin?.clientBundle).toContain("tower.proxy.secret.status");
+    expect(plugin?.clientBundle).toContain("tower.proxy.secret.write");
+    expect(plugin?.clientBundle).toContain("tower.routeDetails");
     expect(plugin?.clientBundle).toContain("tower.allHosts");
     expect(plugin?.clientBundle).toContain("getPaseoClient");
     expect(plugin?.clientBundle).toContain("useHosts");
@@ -56,13 +81,81 @@ describe.skipIf(!url)("installed AgentTower", () => {
     expect(plugin?.clientBundle).toContain("tower.resumeDefault");
     expect(plugin?.clientBundle).toContain("tower.resumeSearch");
     expect(plugin?.clientBundle).toContain("tower.resumeNext");
-    expect(plugin?.clientBundle).toContain("tower.autoAllowEnable");
+    expect(plugin?.clientBundle).toContain("tower.autoAllowProgress");
+    expect(plugin?.clientBundle).toContain("mcp_persist_session");
     expect(plugin?.clientBundle).toContain("autoAllowProjects");
     expect(plugin?.clientBundle).toContain("tower.refreshQuotas");
     expect(plugin?.clientBundle.match(/\.addScreen\(/g)).toHaveLength(1);
     expect(plugin?.clientBundle.match(/\.addSettingsScreen\(/g)).toHaveLength(1);
     expect(plugin?.clientBundle).not.toMatch(/\.addWorkspacePanel\(|"tower-team"/);
   });
+
+  it("reads local token totals without requesting a widget pairing payload", async () => {
+    const state = settings.read.output.parse(await invoke(settings.read.name));
+    if (state.status !== "ready") throw new Error("Settings unavailable");
+    const raw = await invoke(tokenSummaryRpc.name);
+    const summary = tokenSummaryRpc.output.parse(raw);
+    if (!towerSettings.schema.parse(state.values).showTokenUsage) return expect(summary).toBeNull();
+    expect(summary).toBeTruthy();
+    expect(summary!.trend).toHaveLength(7);
+    expect(summary!.trend.at(-1)?.totalTokens).toBe(summary!.today.totalTokens);
+    expect(Object.keys(raw as object)).toEqual(Object.keys(summary!));
+  }, 60_000);
+
+  it("reads the iPhone widget settings and verifies the active layout or disabled guard", async () => {
+    const { read } = settingsRpc(widgetSettings.id);
+    const state = read.output.parse(await invoke(read.name));
+    if (state.status !== "ready") throw new Error("Widget settings unavailable");
+    const values = widgetSettings.schema.parse(state.values);
+    if (!values.enabled) {
+      await expect(invoke(getStatusRpc.name)).rejects.toThrow(/Enable the iPhone widget/);
+      return;
+    }
+    if (!followsDashboard(values)) {
+      const status = getStatusRpc.output.parse(await invoke(getStatusRpc.name));
+      const display = displayFromSettings(values);
+      expect(status.followsDashboard).toBe(false);
+      expect(status.overview.display.widgetMode).toBe(values.widgetMode);
+      expect(status.overview.display.widgetCard === values.widgetCard).toBe(true);
+      const order = orderAllCards(status.allSubscriptions, display);
+      const shown = selectAndOrderCards(order, display).map(card => card.id);
+      expect(order.every((c, i) => status.allSubscriptions[i].id === c.id)).toBe(true);
+      expect(shown.length).toBe(status.shownIds.length);
+      expect(shown.every((id, i) => id === status.shownIds[i] && id === status.overview.subscriptions[i]?.id)).toBe(true);
+      return;
+    }
+    const tower = settings.read.output.parse(await invoke(settings.read.name));
+    if (tower.status !== "ready") throw new Error("Settings unavailable");
+    const quotas = towerSubscriptionsRpc.output.parse(await invoke(towerSubscriptionsRpc.name));
+    const layout = dashboardCards(quotas, towerSettings.schema.parse(tower.values).quotaLayout);
+    const status = getStatusRpc.output.parse(await invoke(getStatusRpc.name));
+    expect(status.followsDashboard).toBe(true);
+    expect(status.allSubscriptions.every(card => card.account === null)).toBe(true);
+    expect(status.allSubscriptions.map(card => card.id.slice(card.id.indexOf("@") + 1)))
+      .toEqual(layout.map(card => card.key));
+  }, 30_000);
+
+  it("reads current node names once per node without running a latency probe", async () => {
+    const report = towerProxyRpc.output.parse(await invoke(towerProxyRpc.name));
+    if (report.status !== "available") expect(report.routes).toHaveLength(0);
+    const summary = proxySummary(report.routes, Date.now());
+    const names = new Set(report.routes.map(route => route.node).filter(testableNode));
+    expect(summary.connections).toBe(report.routes.reduce((n, route) => n + route.count, 0));
+    expect(summary.readings).toHaveLength(names.size);
+    expect(summary.readings.every(({ name }) => names.has(name))).toBe(true);
+    expect(new Set(summary.readings.map(r => r.name)).size).toBe(names.size);
+  }, 30_000);
+
+  it("lists recent sessions without continuing them", async () => {
+    const raw = await invoke(resumeListRpc.name);
+    const { recent } = resumeListRpc.output.parse(raw);
+    expect(new Set(recent.map(item => item.agentId)).size).toBe(recent.length);
+    for (const item of recent) {
+      expect(item).not.toHaveProperty("sessionId");
+      expect(item).not.toHaveProperty("lastError");
+      expect(item.state === "scheduled").toBe(!!item.reservation);
+    }
+  }, 30000);
 
   it("reads quota stops and refreshes subscriptions without scheduling a resume", async () => {
     const raw = await invoke(resumeListRpc.name);

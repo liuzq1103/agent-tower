@@ -314,6 +314,47 @@ it("normalizes external percentage and balance data with a credential-free GET",
 describe("manual subscription refresh", () => {
   const settings = { ...defaultTowerSettings, magpieEnabled: true, externalQuotaFeed: "http://127.0.0.1:8792/quotas" };
 
+  it("shares one overlapping native read without sharing account visibility or caching later polls", async () => {
+    const fixture = fixturePaseo();
+    const data = await fixture.providers.listUsage();
+    data.providers[0].displayName = "Codex · example@example.com";
+    fixture.providers.listUsage.mockClear().mockResolvedValue(data);
+    const paseo = fixture as unknown as Paseo;
+    const read = createSubscriptionReader();
+    const local = { ...defaultTowerSettings, quotaSource: "paseo" as const };
+    const [dashboard, widget] = await Promise.all([
+      read(paseo, { ...local, showAccountNames: true }),
+      read(paseo, { ...local, showAccountNames: false }),
+    ]);
+    expect(fixture.providers.listUsage).toHaveBeenCalledTimes(1);
+    expect(dashboard.native.quotas[0].accountName).toBe("example");
+    expect(widget.native.quotas[0]).not.toHaveProperty("accountName");
+    expect(widget.native.quotas[0].layoutId).toBe(dashboard.native.quotas[0].layoutId);
+    await read(paseo, local);
+    expect(fixture.providers.listUsage).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps native refreshes separate from older polls, other hosts and new layout seeds", async () => {
+    const fixture = fixturePaseo();
+    const other = fixturePaseo();
+    const paseo = fixture as unknown as Paseo;
+    const read = createSubscriptionReader();
+    const local = { ...defaultTowerSettings, quotaSource: "paseo" as const };
+    fixture.providers.listUsage.mockRejectedValueOnce(new Error("offline"));
+    const [poll, refresh, concurrent, otherHost, reseeded] = await Promise.all([
+      read(paseo, local), read(paseo, local, true), read(paseo, local),
+      read(other as unknown as Paseo, local), read(paseo, { ...local, quotaLayoutSeed: "a".repeat(32) }),
+    ]);
+    expect(poll.native.status).toBe("error");
+    expect(refresh.native.status).toBe("available");
+    expect(concurrent).toEqual(refresh);
+    expect(otherHost.native.status).toBe("available");
+    expect(reseeded.native.quotas[0].layoutId).not.toBe(refresh.native.quotas[0].layoutId);
+    expect(fixture.providers.listUsage).toHaveBeenCalledTimes(3);
+    expect(fixture.providers.listUsage).toHaveBeenNthCalledWith(2, expect.objectContaining({ forceRefresh: true }));
+    expect(other.providers.listUsage).toHaveBeenCalledTimes(1);
+  });
+
   it("bypasses both caches, asks Paseo for a fresh report and reuses the new results on the next poll", async () => {
     expect(towerSubscriptionsRpc.input.parse({})).toEqual({});
     expect(towerSubscriptionsRpc.input.safeParse({ forceRefresh: "true" }).success).toBe(false);

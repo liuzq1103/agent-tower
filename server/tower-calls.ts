@@ -66,13 +66,16 @@ export function correlateTrace(payload: unknown, agents: ReadonlyArray<Pick<Agen
     const accountName = showAccountNames && typeof who === "string" && who !== attempt?.id
       && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(who) && !/^(sk-|key-|token-|ghp_|github_pat_)/i.test(who)
       ? shortAccount(who) : null;
+    const served = publicCode(row.served) ?? publicCode(attempt?.served);
+    const target = !row.done ? publicCode(attempt?.model) : null;
     const call: TowerCall = {
       id: String(row.id),
       agentId,
       provider,
       ...(accountName && { accountName }),
       requestedModel: publicCode(row.model),
-      model: publicCode(row.served || attempt?.served || (attempt?.model && !row.done ? attempt.model : null)),
+      model: served ?? target,
+      ...(served || target ? { modelSource: served ? "served" : "target" } : {}),
       effort: publicCode(attempt?.effort ?? row.effort),
       state: row.done ? (row.status != null && row.status >= 200 && row.status < 300 ? "completed" : "failed")
         : (counter(row.contentAt) ?? 0) > 0 || (counter(row.estTok) ?? 0) > 0 ? "answering" : "requesting",

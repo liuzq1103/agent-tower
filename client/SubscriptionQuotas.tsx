@@ -2,13 +2,13 @@ import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useRpc, useSettings } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
-import { useRef, useState } from "react";
-import { Pressable, Text, TextInput, View } from "react-native";
-import { arrangeQuotas, saveQuotaLayout } from "../shared/quota-layout";
+import { useEffect, useRef, useState } from "react";
+import { Pressable, Text, TextInput, View, type ScrollView as NativeScrollView } from "react-native";
+import { arrangeQuotas, dashboardCards, lowestQuotaWindow, quotaSummary, saveQuotaLayout } from "../shared/quota-layout";
 import { towerSettings, type TowerSettings } from "../shared/tower-settings";
 import { towerSubscriptionsRpc, type TowerQuota, type TowerSubscriptions } from "../shared/tower-usage";
 import { useTowerTranslation } from "./i18n";
-import { QuotaSourceOptions } from "./TowerSettings";
+import { QuotaSourceOptions, sourceLabels } from "./TowerSettings";
 
 type Colors = PluginScreenProps["theme"]["colors"];
 
@@ -72,36 +72,50 @@ function QuotaEditor({ cards, colors, save, cancel, saving, showNames }: {
   );
 }
 
-function QuotaCard({ quota, source, showAccountNames, colors, width, language }: {
+function QuotaCard({ quota, source, showAccountNames, colors, width, language, pin, setPin, saving }: {
   quota: TowerQuota;
   source: string;
   showAccountNames: boolean;
   colors: Colors;
   width: number;
   language: TowerSettings["language"];
+  pin: TowerSettings["pinnedQuota"];
+  setPin: (pinned: boolean, period?: string) => void;
+  saving: boolean;
 }) {
   const { t } = useTowerTranslation();
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(false);
   const formatTime = (value: string) => new Date(value).toLocaleString(language === "auto" ? undefined : language, {
     month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
   });
   const now = Date.now();
-  const hiddenMinimum = quota.windows.slice(2).reduce((lowest, entry) =>
-    entry.unlimited || entry.remainingPct === null || (entry.resetsAt && Date.parse(entry.resetsAt) <= now)
-      ? lowest : Math.min(lowest, entry.remainingPct), 100);
+  const hiddenMinimum = lowestQuotaWindow(quota, now, 2)?.remaining ?? 100;
   const showWarning = !expanded && quota.status === "available" && hiddenMinimum <= 25;
   const account = showAccountNames ? quota.accountName ?? quota.account : quota.account;
   const caption = [quota.plan, account].filter(Boolean).join(" · ");
   const muted = { color: colors.foregroundMuted, fontSize: 11 };
+  const canPin = pin || quota.windows.some(w => !w.unlimited) || (!quota.windows.length && quota.balances.length > 0);
+  const periods = pin ? [...new Set(quota.windows.filter(w => !w.unlimited && w.label).map(w => w.label))] : [];
+  if (pin?.window && !periods.includes(pin.window)) periods.push(pin.window);
   return (
-    <View style={{ width, flexShrink: 0, padding: 13, gap: 10, borderWidth: 1, borderRadius: 12,
-      borderColor: colors.border, backgroundColor: colors.surface1 }}>
+    <View style={{ width, flexShrink: 0, padding: 12, gap: 12, borderWidth: 1, borderRadius: 12,
+      borderColor: pin ? colors.accent : colors.border, backgroundColor: colors.surface1 }}>
       <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8 }}>
         <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
           <Text style={{ color: colors.foreground, fontSize: 14, fontWeight: "700" }} numberOfLines={2}>{quota.label}</Text>
           {caption ? <Text style={muted} numberOfLines={2}>{caption}</Text> : null}
         </View>
-        <Text style={muted}>{quota.sources?.join(" + ") ?? source}</Text>
+        <Text style={{ ...muted, alignSelf: "center" }}>{quota.sources?.join(" + ") ?? source}</Text>
+        {canPin ? (
+          <Pressable accessibilityRole="button" disabled={saving} hitSlop={4}
+            accessibilityLabel={[t(pin ? "tower.unpinQuota" : "tower.pinQuota"), quota.label, account].filter(Boolean).join(" · ")}
+            accessibilityState={{ selected: !!pin, disabled: saving }} aria-selected={!!pin}
+            onPress={() => setPin(!pin)}
+            style={({ pressed }) => ({ width: 34, height: 34, borderRadius: 8, alignItems: "center", justifyContent: "center",
+              backgroundColor: pin ? colors.accent : pressed ? colors.surface2 : undefined, opacity: saving ? 0.5 : 1 })}>
+            <Icon name="Pin" size={16} color={pin ? colors.accentForeground : colors.foregroundMuted} />
+          </Pressable>
+        ) : null}
       </View>
       {quota.status !== "available" ? <Text style={muted}>{t("tower.usageUnavailable")}</Text> : null}
       {quota.windows.slice(0, expanded ? undefined : 2).map((entry, index) => {
@@ -142,9 +156,28 @@ function QuotaCard({ quota, source, showAccountNames, colors, width, language }:
           </Text>
         </View>
       ))}
+      {pin && (periods.length > 1 || pin.window) ? (
+        <View accessibilityRole="radiogroup" accessibilityLabel={t("tower.pinPeriod")}
+          style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 5 }}>
+          <Text style={muted}>{t("tower.pinPeriod")}</Text>
+          {[undefined, ...periods].map(period => {
+            const selected = pin.window === period;
+            const label = period ?? t("tower.pinLowest");
+            return (
+              <Pressable key={period ?? ""} accessibilityRole="radio" aria-checked={selected}
+                accessibilityLabel={t("tower.pinPeriod") + " · " + label} disabled={saving} hitSlop={2}
+                onPress={() => { if (!selected) setPin(true, period); }}
+                style={{ paddingHorizontal: 9, minHeight: 30, maxWidth: "100%", justifyContent: "center",
+                  borderRadius: 7, backgroundColor: selected ? colors.accent : colors.surface2 }}>
+                <Text style={{ color: selected ? colors.accentForeground : colors.foreground, fontSize: 12 }}>{label}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      ) : null}
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, marginTop: "auto" }}>
         {quota.fetchedAt ? <Text style={{ ...muted, flexGrow: 1 }}>{t("tower.asOf", { time: formatTime(quota.fetchedAt) })}</Text> : null}
-        {quota.windows.length > 2 ? <Pressable accessibilityRole="button" hitSlop={6} accessibilityState={{ expanded }}
+        {quota.windows.length > 2 ? <Pressable accessibilityRole="button" hitSlop={6} aria-expanded={expanded}
           onPress={() => setExpanded((current) => !current)}>
           <Text style={{ color: showWarning ? hiddenMinimum <= 10 ? colors.statusDanger : colors.statusWarning : colors.accent, fontSize: 12 }}>
             {showWarning ? `${t("tower.remaining", { pct: Math.round(hiddenMinimum * 10) / 10 })} · ` : ""}
@@ -156,16 +189,11 @@ function QuotaCard({ quota, source, showAccountNames, colors, width, language }:
   );
 }
 
-export function SubscriptionQuotas({ hostId, config, settings, colors, compact }: {
-  hostId: string;
-  config: TowerSettings;
-  settings: ReturnType<typeof useSettings<typeof towerSettings.schema>>;
-  colors: Colors;
-  compact: boolean;
-}) {
+type Settings = ReturnType<typeof useSettings<typeof towerSettings.schema>>;
+
+export function useSubscriptionQuotas(hostId: string, config: TowerSettings, settings: Settings) {
   const { t } = useTowerTranslation();
   const read = useRpc(towerSubscriptionsRpc);
-  const [width, setWidth] = useState(0);
   const [editing, setEditing] = useState<string | null>(null);
   const refreshing = useRef<{ hostId: string; revision: string } | null>(null);
   const revision = settings.status === "ready" ? settings.revision : null;
@@ -202,53 +230,127 @@ export function SubscriptionQuotas({ hostId, config, settings, colors, compact }
     }
   };
   const data = query.data;
-  const native = (data?.native.quotas ?? []).filter((quota) => quota.windows.length || quota.balances.length || quota.plan);
-  const magpie = data?.magpie.quotas ?? [];
-  const external = data?.external.quotas ?? [];
-  const cards = arrangeQuotas([
-    ...native.map((quota) => ({ quota, source: "Paseo" })),
-    ...magpie.map((quota) => ({ quota, source: "Magpie" })),
-    ...external.map((quota) => ({ quota, source: t("tower.externalLabel") })),
-  ], config.quotaLayout);
+  const cards = data ? dashboardCards(data, config.quotaLayout, t("tower.externalLabel")) : [];
   const needsFeed = config.quotaSource === "external" && !config.externalQuotaFeed;
   const error = query.isError || (data && quotaError(data));
-  const cardWidth = Math.min(390, Math.max(compact ? 244 : 268, Math.floor((width + 10) / Math.max(1, cards.length)) - 10));
+  const pin = config.pinnedQuota;
+  const pinnedCard = pin && cards.find(card => card.key === pin.key);
+  const reading = query.isError ? undefined : quotaSummary(cards, Date.now(), pin)[0];
+  const balance = !query.isError && !pin?.window && pinnedCard?.quota.status === "available" && !pinnedCard.quota.windows.length
+    ? pinnedCard.quota.balances.find(item => item.remaining !== null) : undefined;
+  const missingPin = !!pin && !query.isLoading && !reading && !balance;
+  return { query, data, cards, needsFeed, error, editing, setEditing, revision, refresh, refreshDisabled,
+    pinnedCard, reading, balance, missingPin };
+}
+
+export function SubscriptionQuotas({ config, settings, colors, compact, state, focusKey }: {
+  config: TowerSettings;
+  settings: Settings;
+  colors: Colors;
+  compact: boolean;
+  state: ReturnType<typeof useSubscriptionQuotas>;
+  focusKey?: string;
+}) {
+  const { t } = useTowerTranslation();
+  const [width, setWidth] = useState(0);
+  const [showSources, setShowSources] = useState(false);
+  const { query, data, cards, needsFeed, error, editing, setEditing, revision, refresh, refreshDisabled } = state;
+  const slots = Math.max(1, Math.min(cards.length, Math.floor((width + 12) / 288)));
+  const peek = cards.length > slots && slots === 1 && width >= 324 ? 28 : 0;
+  const cardWidth = width ? Math.min(440, Math.floor((width + 12) / slots) - 12 - peek) : compact ? 300 : 316;
+  const scroller = useRef<NativeScrollView>(null);
+  const positioned = useRef(false);
+  const focusIndex = cards.findIndex(card => card.key === focusKey);
+  useEffect(() => {
+    if (!cards.length) positioned.current = false;
+    if (positioned.current || !width || !cards.length || !scroller.current) return;
+    if (focusIndex < slots) {
+      positioned.current = true;
+      return;
+    }
+    // Reveal the pinned or low card on first open without changing the stored order or
+    // interrupting a user who has scrolled elsewhere during the next refresh.
+    const frame = requestAnimationFrame(() => {
+      scroller.current?.scrollTo({ x: focusIndex * (cardWidth + 12), animated: false });
+      positioned.current = true;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focusIndex, width, cards.length, slots, cardWidth]);
+  const pinDisabled = settings.status !== "ready" || settings.saving || editing === revision;
+  const savePin = (pinnedQuota?: TowerSettings["pinnedQuota"]) => {
+    if (settings.status !== "ready" || pinDisabled) return;
+    void settings.save({ ...config, pinnedQuota,
+      quotaLayoutSeed: config.quotaLayoutSeed ?? data?.layoutSeed }, settings.revision);
+  };
   const quotaCards = cards.map(({ key, name, quota, source }) =>
     <QuotaCard key={key} quota={name ? { ...quota, label: name } : quota} source={source} showAccountNames={config.showAccountNames}
+      pin={key === config.pinnedQuota?.key ? config.pinnedQuota : undefined} saving={pinDisabled}
+      setPin={(enabled, window) => savePin(enabled ? { key, window } : undefined)}
       colors={colors} width={cardWidth} language={config.language} />,
   );
   return (
-    <View style={{ gap: 11 }} onLayout={({ nativeEvent }) => setWidth(nativeEvent.layout.width)}>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 12 }}>
-        <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 16, fontWeight: "700" }}>
-          {t("tower.subscriptions")}
-        </Text>
-        {settings.status === "ready" && editing !== settings.revision && !settings.saving ? <Pressable accessibilityRole="button"
-          accessibilityLabel={config.showAccountNames ? t("tower.hideAccountNames") : t("tower.showAccountNames")}
-          hitSlop={6} onPress={() => void settings.save({ ...config, showAccountNames: !config.showAccountNames }, settings.revision)}
-          style={{ padding: 3 }}>
-          <Icon name={config.showAccountNames ? "eye" : "eye-off"} size={16} color={colors.foregroundMuted} />
-        </Pressable> : null}
-        <Pressable accessibilityRole="button" accessibilityLabel={t("tower.refreshQuotas")} hitSlop={6}
-          accessibilityState={{ disabled: refreshDisabled, busy: query.isFetching }}
-          disabled={refreshDisabled} onPress={refresh}>
-          <Text style={{ color: refreshDisabled ? colors.foregroundMuted : colors.accent, fontSize: 12 }}>
-            {t(query.isFetching ? "tower.refreshingQuotas" : "tower.refreshQuotas")}
+    <View style={{ gap: 8 }} onLayout={({ nativeEvent }) => setWidth(nativeEvent.layout.width)}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center", justifyContent: "space-between" }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, maxWidth: "100%" }}>
+          <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 16, fontWeight: "700" }}>
+            {t("tower.subscriptions")}
           </Text>
-        </Pressable>
-        {cards.length && settings.status === "ready" && editing !== settings.revision ? <Pressable accessibilityRole="button" hitSlop={6} onPress={() => setEditing(settings.revision)}>
-          <Text style={{ color: colors.accent, fontSize: 12 }}>{t("tower.editCards")}</Text>
-        </Pressable> : null}
+          <Pressable accessibilityRole="button" disabled={settings.status !== "ready" || settings.saving || editing === revision}
+            aria-expanded={showSources} accessibilityLabel={t("tower.quotaSource")}
+            onPress={() => setShowSources(value => !value)}
+            style={{ flexShrink: 1, flexDirection: "row", gap: 4, alignItems: "center", paddingHorizontal: compact ? 0 : 8, minHeight: 40 }}>
+            <Text style={{ fontSize: 12, color: colors.foregroundMuted, flexShrink: 1 }}>{t(sourceLabels[config.quotaSource])}</Text>
+            <Icon name={showSources ? "ChevronUp" : "ChevronDown"} size={14} color={colors.foregroundMuted} />
+          </Pressable>
+        </View>
+        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 4 }}>
+          {settings.status === "ready" && editing !== settings.revision && !settings.saving && (
+            <Pressable accessibilityRole="button" accessibilityLabel={config.showAccountNames ? t("tower.hideAccountNames") : t("tower.showAccountNames")}
+              onPress={() => void settings.save({ ...config, showAccountNames: !config.showAccountNames }, settings.revision)}
+              style={{ width: 40, height: 40, alignItems: "center", justifyContent: "center" }}>
+              <Icon name={config.showAccountNames ? "eye" : "eye-off"} size={16} color={colors.foregroundMuted} />
+            </Pressable>
+          )}
+          <Pressable accessibilityRole="button" accessibilityLabel={t("tower.refreshQuotas")} disabled={refreshDisabled}
+            aria-disabled={refreshDisabled} aria-busy={query.isFetching} onPress={refresh}
+            style={{ minWidth: 40, minHeight: 40, justifyContent: "center", alignItems: "center", flexDirection: "row", gap: 6 }}>
+            <Icon name="RefreshCw" size={15} color={refreshDisabled ? colors.foregroundMuted : colors.accent} />
+            {!compact && <Text style={{ color: refreshDisabled ? colors.foregroundMuted : colors.accent, fontSize: 12 }}>
+              {t(query.isFetching ? "tower.refreshingQuotas" : "tower.refreshQuotas")}
+            </Text>}
+          </Pressable>
+          {cards.length > 0 && settings.status === "ready" && editing !== settings.revision && (
+            <Pressable accessibilityRole="button" disabled={settings.saving} onPress={() => { setShowSources(false); setEditing(settings.revision); }}
+              style={{ minHeight: 40, paddingHorizontal: compact ? 2 : 12, justifyContent: "center" }}>
+              <Text style={{ color: colors.accent, fontWeight: "600", fontSize: 12 }}>{t("tower.editCards")}</Text>
+            </Pressable>
+          )}
+        </View>
       </View>
-      <QuotaSourceOptions current={config.quotaSource} colors={colors}
+      {showSources && <QuotaSourceOptions current={config.quotaSource} colors={colors}
         disabled={settings.status !== "ready" || settings.saving || editing === settings.revision}
-        change={(quotaSource) => {
+        change={quotaSource => {
+          setShowSources(false);
           if (settings.status === "ready" && quotaSource !== config.quotaSource) {
             void settings.save({ ...config, quotaSource }, settings.revision);
           }
-        }} />
-      </View>
+        }} />}
+      {state.missingPin && (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          <Text accessibilityLiveRegion="polite" style={{ color: colors.statusWarning, fontSize: 12 }}>{t("tower.pinMissing")}</Text>
+          <Pressable accessibilityRole="button" disabled={pinDisabled} onPress={() => savePin()}
+            style={{ minHeight: 36, justifyContent: "center" }}>
+            <Text style={{ color: colors.accent, fontSize: 12, fontWeight: "600" }}>{t("tower.pinReset")}</Text>
+          </Pressable>
+        </View>
+      )}
+      {query.isLoading || error || needsFeed || (cards.length === 0 && !state.missingPin) ? (
+        <Text accessibilityLiveRegion="polite" style={{ color: error ? colors.statusWarning : colors.foregroundMuted, fontSize: 12 }}>
+          {t(needsFeed ? "tower.externalMissing" : query.isLoading ? "loading"
+            : query.isError ? (cards.length ? "tower.previousReading" : "tower.quotaRefreshFailed")
+            : error ? (cards.length ? "tower.quotaPartial" : "tower.usageUnavailable") : "tower.quotaEmpty")}
+        </Text>
+      ) : null}
       {settings.status === "ready" && editing === settings.revision ? (
         <QuotaEditor cards={cards} colors={colors} saving={settings.saving} cancel={() => setEditing(null)}
           showNames={config.showAccountNames} save={async (draft) => {
@@ -257,16 +359,9 @@ export function SubscriptionQuotas({ hostId, config, settings, colors, compact }
             if (result) setEditing(null);
           }} />
       ) : cards.length > 0 ? (
-        <ScrollView horizontal contentContainerStyle={{ gap: 10, paddingBottom: 4, alignItems: "flex-start" }}>
+        <ScrollView ref={scroller} horizontal contentContainerStyle={{ gap: 12, paddingBottom: 4, alignItems: "stretch" }}>
           {quotaCards}
         </ScrollView>
-      ) : null}
-      {query.isLoading || error || needsFeed || cards.length === 0 ? (
-        <Text accessibilityLiveRegion="polite" style={{ color: error ? colors.statusWarning : colors.foregroundMuted, fontSize: 12 }}>
-          {t(needsFeed ? "tower.externalMissing" : query.isLoading ? "loading"
-            : query.isError ? "tower.quotaRefreshFailed"
-            : error ? (cards.length ? "tower.quotaPartial" : "tower.usageUnavailable") : "tower.quotaEmpty")}
-        </Text>
       ) : null}
     </View>
   );

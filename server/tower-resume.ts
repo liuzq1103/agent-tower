@@ -1,13 +1,13 @@
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { collectPages } from "../shared/tower-pages";
 import { defaultResumePrompt, delaySchema, projectRule, promptSchema, resumeListRpc, resumeProjectRpc, resumeSetRpc,
-  type ProjectSelection, type QuotaStop, type ResumeSelection } from "../shared/tower-resume";
-import { DAY, quotaStop, quotaWindows, snapshotKey, stoppedAgent, usageScopeHash } from "./quota-stop";
+  continueSessionRpc, type RecentSession, type Continuation, type ProjectSelection, type QuotaStop, type ResumeSelection } from "../shared/tower-resume";
+import { inactiveSession, DAY, quotaStop, quotaWindows, snapshotKey, stoppedAgent, usageScopeHash } from "./quota-stop";
 import { nativeAdapter } from "./tower-usage";
 
 type Paseo = PluginHandlerContext["paseo"];
@@ -19,6 +19,7 @@ const jobSchema = z.object({
   stableToken: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   scopeHash: z.string().optional(),
   sessionHash: z.string().optional(),
+  idleUpdatedAt: z.string().optional(),
   dueAt: z.number().nullable(),
   resetAt: z.number().nullable().optional(),
   earliestAt: z.number().optional(),
@@ -34,7 +35,8 @@ const jobSchema = z.object({
 });
 type Job = z.output<typeof jobSchema>;
 const storedRule = projectRule.extend({ since: z.number() });
-const storeSchema = z.object({ jobs: z.array(jobSchema), rules: z.array(storedRule) });
+const storeSchema = z.object({ jobs: z.array(jobSchema), rules: z.array(storedRule),
+  manual: z.array(z.object({ token: z.string(), at: z.number(), state: z.enum(["unconfirmed", "sent"]) })).optional() });
 type Store = z.output<typeof storeSchema>;
 const otherReservations = z.object({
   version: z.literal(1),
@@ -63,6 +65,40 @@ function sameStop(job: Job, stop: Candidate) {
     && (!job.sessionHash || job.sessionHash === stop.sessionHash);
 }
 
+// Collection changes the lifecycle, but is not itself evidence of a quota stop.
+// Only reconstruct an already scheduled idle snapshot. inspect() must still
+// verify the last timeline notice and sameStop() must match its fingerprint.
+function forReservation(agent: Agent, job?: Job): Agent {
+  if (!job?.sessionHash || !job.stableToken || !job.projectId || !job.idleUpdatedAt ||
+      job.idleUpdatedAt !== agent.updatedAt || job.lastUserMessageAt !== agent.lastUserMessageAt ||
+      agent.status !== "closed" || !inactiveSession(agent)) return agent;
+  return { ...agent, status: "idle" };
+}
+
+// A rename or refresh can change the confirmation token without starting a new turn.
+function manualTurn(agent: Agent) {
+  return createHash("sha256").update(JSON.stringify([agent.id, agent.persistence?.sessionId, agent.lastUserMessageAt])).digest("hex");
+}
+
+function recentSession(agent: Agent, projects: Map<string, string>, data: Store, covered: Set<string>, at: number): RecentSession | undefined {
+  const projectId = projects.get(agent.workspaceId!);
+  const updated = Date.parse(agent.updatedAt);
+  if (!projectId || !inactiveSession(agent) || !(updated >= at - 7 * DAY && updated <= at)) return;
+  const token = createHash("sha256").update(JSON.stringify([snapshotKey(agent), agent.updatedAt,
+    usageScopeHash(agent), projectId, agent.title, agent.attentionReason])).digest("hex");
+  const job = data.jobs.find(entry => entry.agentId === agent.id);
+  const turn = manualTurn(agent);
+  const manual = data.manual?.find(entry => entry.token === turn);
+  const state = covered.has(agent.id) ? "external" : job?.state === "scheduled" ? "scheduled"
+    : (job?.state === "unconfirmed" || job?.state === "sent") && (!job.lastUserMessageAt || job.lastUserMessageAt === agent.lastUserMessageAt)
+      ? job.state : manual?.state ?? "available";
+  return { agentId: agent.id, projectId, token, status: agent.status === "closed" ? "closed" : "idle",
+    updatedAt: agent.updatedAt, title: agent.title || agent.id,
+    model: agent.model || agent.provider, hasError: !!agent.lastError || agent.attentionReason === "error", state,
+    reservation: state === "scheduled" && job ? { agentId: job.agentId, token: job.token,
+      revision: job.revision, dueAt: job.dueAt } : undefined };
+}
+
 function schedule(stop: Candidate, at: number, options: {
   projectId: string; delayMinutes: number; prompt: string; automatic: boolean;
 }, previous?: Job): Job {
@@ -77,6 +113,7 @@ function schedule(stop: Candidate, at: number, options: {
   return {
     agentId: stop.agentId, token: prior?.token ?? stop.token, projectId, lastUserMessageAt: stop.lastUserMessageAt,
     stableToken: stop.stableToken, scopeHash: stop.scopeHash ?? prior?.scopeHash, sessionHash: stop.sessionHash,
+    idleUpdatedAt: stop.idleUpdatedAt,
     createdAt: editing ? prior.createdAt : at, resetAt, earliestAt, state: "scheduled",
     dueAt: dueTime(resetAt, delayMinutes, earliestAt),
     delayMinutes, automatic, prompt: prompt && prompt !== defaultResumePrompt ? prompt : undefined,
@@ -158,17 +195,18 @@ export function createResumeService(root: string, now = Date.now) {
     return stop;
   }
 
-  async function current(paseo: Paseo, agentId: string, since?: number) {
+  async function current(paseo: Paseo, agentId: string, since?: number, job?: Job) {
     const snapshot = await paseo.agents.ref(agentId).refresh();
     if (!snapshot?.agent) return undefined;
     if (snapshot.agent.id !== agentId) return null;
     const key = snapshotKey(snapshot.agent);
-    const stop = await inspect(paseo, snapshot.agent, true, since);
+    const stop = await inspect(paseo, forReservation(snapshot.agent, job), true, since);
     return stop && { ...stop, key };
   }
 
-  async function candidates(paseo: Paseo, jobs: Job[], projects?: Map<string, string>) {
-    const entries = await collectPages(cursor => paseo.agents.list({ page: { limit: 100, cursor } }));
+  const allAgents = (paseo: Paseo) => collectPages(cursor => paseo.agents.list({ page: { limit: 100, cursor } }));
+  async function candidates(paseo: Paseo, jobs: Job[], projects?: Map<string, string>, snapshots?: Awaited<ReturnType<typeof allAgents>>) {
+    const entries = snapshots ?? await allAgents(paseo);
     const recent = entries.filter(({ agent }) => stoppedAgent(agent) &&
       (Date.parse(agent.updatedAt) > now() - DAY || jobs.some(job => job.agentId === agent.id)));
     const ids = new Set(recent.map(({ agent }) => agent.id));
@@ -184,18 +222,56 @@ export function createResumeService(root: string, now = Date.now) {
 
   function list(paseo: Paseo) {
     return serialized(async () => {
-      const { jobs, rules } = await read();
-      const covered = await reservations();
+      const [data, covered, entries, projects] = await Promise.all([read(), reservations(), allAgents(paseo), workspaceProjects(paseo)]);
+      const { jobs, rules } = data;
+      const candidatesFound = await candidates(paseo, jobs, undefined, entries);
+      const paused = new Set(candidatesFound.map(stop => stop.agentId));
+      const recent = entries.flatMap(({ agent }) => paused.has(agent.id) ? [] : recentSession(agent, projects, data, covered, now()) ?? [])
+        .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
       const stops: QuotaStop[] = [];
-      for (const stop of await candidates(paseo, jobs)) {
+      for (const stop of candidatesFound) {
         const job = jobs.find(job => sameStop(job, stop));
         if (job?.state === "sent" || (!job && stop.stoppedAt < now() - DAY)) continue;
-        const { resetAt, stoppedAt, scopeHash, sessionHash, stableToken, ...identity } = stop;
+        const { resetAt, stoppedAt, scopeHash, sessionHash, stableToken, idleUpdatedAt, ...identity } = stop;
         const dueAt = job && job.state !== "skipped" ? job.dueAt : resetAt;
         stops.push({ ...identity, token: job?.token ?? stop.token, dueAt, state: covered.has(stop.agentId) ? "external" : job?.state ?? "available",
           revision: job?.revision ?? 0, delayMinutes: job?.delayMinutes, automatic: job?.automatic, prompt: job?.prompt });
       }
-      return { stops, rules: rules.map(rule => projectRule.parse(rule)) };
+      return { stops, recent, rules: rules.map(rule => projectRule.parse(rule)) };
+    });
+  }
+
+  function continueSession(paseo: Paseo, input: Continuation) {
+    return serialized(async () => {
+      const handle = paseo.agents.ref(input.agentId);
+      const data = await read();
+      const verify = async (checkQuota: boolean) => {
+        const [projects, covered] = await Promise.all([workspaceProjects(paseo), reservations()]);
+        const snapshot = await handle.refresh();
+        const item = snapshot?.agent && recentSession(snapshot.agent, projects, data, covered, now());
+        if (disposed || !snapshot?.agent || item?.agentId !== input.agentId || item.token !== input.token ||
+            item.state !== "available") return;
+        // Quota-paused idle sessions have their own scheduling and skip controls.
+        if (checkQuota && item.status === "idle" && await inspect(paseo, snapshot.agent, true)) return;
+        return manualTurn(snapshot.agent);
+      };
+      const turn = await verify(true);
+      if (!turn) return { state: "stale" as const };
+      // Persist the attempt before sending. A lost reply or reload must never cause a retry.
+      const attempt = { token: turn, state: "unconfirmed", at: now() } as const;
+      const recent = (data.manual ?? []).filter(entry => entry.at >= now() - 7 * DAY);
+      await save({ ...data, manual: [...recent, attempt] });
+      try {
+        if (await verify(false) !== turn || disposed) {
+          await save(data);
+          return { state: "stale" as const };
+        }
+        await handle.send(input.prompt, { activeTurnBehavior: "steer", messageId: randomUUID() });
+        await save({ ...data, manual: [...recent, { ...attempt, state: "sent" }] });
+        return { state: "sent" as const };
+      } catch {
+        return { state: "unconfirmed" as const };
+      }
     });
   }
 
@@ -324,13 +400,15 @@ export function createResumeService(root: string, now = Date.now) {
           await skip();
           continue;
         }
-        const stop = await current(paseo, job.agentId).catch(() => undefined);
+        const stop = await current(paseo, job.agentId, undefined, job).catch(() => undefined);
         if (stop === undefined) continue;
         if (!stop || !sameStop(job, stop) || (job.projectId && projects.get(stop.workspaceId) !== job.projectId)) {
           await skip();
           continue;
         }
-        if (!job.stableToken || (!job.scopeHash && stop.scopeHash) || (!job.sessionHash && stop.sessionHash)) {
+        if (!job.stableToken || (!job.scopeHash && stop.scopeHash) || (!job.sessionHash && stop.sessionHash) ||
+            (!job.idleUpdatedAt && stop.idleUpdatedAt)) {
+          job.idleUpdatedAt ??= stop.idleUpdatedAt;
           job.stableToken = stop.stableToken;
           job.scopeHash ??= stop.scopeHash;
           job.sessionHash ??= stop.sessionHash;
@@ -371,7 +449,7 @@ export function createResumeService(root: string, now = Date.now) {
         job.attemptedAt = now();
         await save(data);
         const [live, other, currentProjects] = await Promise.all([
-          current(paseo, job.agentId, Math.min(job.createdAt, stop.stoppedAt)).catch(() => undefined),
+          current(paseo, job.agentId, Math.min(job.createdAt, stop.stoppedAt), job).catch(() => undefined),
           reservations().catch(() => undefined),
           workspaceProjects(paseo).catch(() => undefined),
         ]);
@@ -397,7 +475,7 @@ export function createResumeService(root: string, now = Date.now) {
         const agent = latest?.agent;
         const scope = usageScopeHash(agent);
         const expected = job.scopeHash ?? live.scopeHash;
-        if (!stoppedAgent(agent) || snapshotKey(agent) !== live.key || (expected && scope && expected !== scope)) {
+        if (!stoppedAgent(forReservation(agent, job)) || snapshotKey(agent) !== live.key || (expected && scope && expected !== scope)) {
           await skip();
           continue;
         }
@@ -413,7 +491,7 @@ export function createResumeService(root: string, now = Date.now) {
     });
   }
 
-  return { list, set, setProject, tick, dispose() { disposed = true; } };
+  return { list, set, setProject, continueSession, tick, dispose() { disposed = true; } };
 }
 
 export function registerResumes(server: PluginServerContext) {
@@ -433,6 +511,7 @@ export function registerResumes(server: PluginServerContext) {
     api = paseo;
     return service.set(paseo, input);
   });
+  server.handle(continueSessionRpc, (input, { paseo }) => service.continueSession(paseo, input));
   server.handle(resumeProjectRpc, async (input, { paseo }) => {
     api = paseo;
     return service.setProject(paseo, input);

@@ -1,8 +1,8 @@
 {
   "name": "@liuzq1103/agent-tower",
-  "version": "0.0.8",
+  "version": "0.0.9",
   "license": "MIT",
-  "description": "Review tool requests, approve or deny individual actions, and monitor active agents, model routes and quotas in Paseo.",
+  "description": "Review tool requests, monitor agents, model routes and quotas, and optionally show usage in an iPhone Scriptable widget.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/liuzq1103/agent-tower.git"
@@ -17,6 +17,9 @@
     "OVERVIEW.md",
     "README.md",
     "LICENSE",
+    "NOTICE",
+    "shared/widget/",
+    "scriptable/",
     "index.client.tsx",
     "index.server.ts",
     "images/active.png",
@@ -32,6 +35,7 @@
     "shared/tower.ts",
     "shared/tower-calls.ts",
     "shared/tower-pages.ts",
+    "shared/tower-proxy.ts",
     "shared/tower-review.ts",
     "shared/tower-resume.ts",
     "shared/tower-routing.ts",

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { reviewItems, respondOnce, filterActivity, elapsedTurn, taskReviews, compactReview } from "../shared/tower-review";
 import { agentActivity } from "../shared/agent-tree";
 import type { DashboardAgent } from "../shared/agent-tree";
+import { codexProgress } from "./codex-mcp-fixture";
 
 const request = {
   id: "read-1", provider: "claude", kind: "tool", name: "Bash", input: { command: "npm test" },
@@ -28,6 +29,42 @@ const acp = {
 const gravity = { ...agent, provider: acp.provider, pendingPermissions: [acp] };
 
 describe("AgentTower task reviews", () => {
+  it("offers only Codex MCP single-use decisions despite persistence options", async () => {
+    for (const actions of [codexProgress.actions, [codexProgress.actions[3], codexProgress.actions[0]]]) {
+      const current = { ...agent, provider: "codex", pendingPermissions: [{ ...codexProgress, actions }] };
+      const row = taskReviews([current]).items.get(agent.id)![0]!;
+      expect(row.actionable).toBe(true);
+      expect(row.actions).toEqual({ allow: "allow_once", deny: "deny" });
+      for (const behavior of ["allow", "deny"] as const) {
+        const api = handle(current);
+        expect(await respondOnce(api, row, behavior)).toBe("sent");
+        expect(api.respondToPermission.mock.calls).toEqual([[{ requestId: "req", response: {
+          behavior, selectedActionId: behavior === "allow" ? "allow_once" : "deny",
+        } }]]);
+      }
+    }
+  });
+
+  it("keeps input forms, ambiguous actions and mismatched Codex approvals in the session", async () => {
+    const { input, actions } = codexProgress;
+    const current = { ...agent, provider: "codex", pendingPermissions: [codexProgress] };
+    const row = reviewItems(current)[0]!;
+    for (const change of [
+      { input: { ...input, mode: "url", url: "https://example.com" } },
+      { input: { ...input, requestedSchema: { type: "object", properties: { answer: { type: "string" } } } } },
+      { input: { ...input, requestedSchema: { type: "object", required: ["answer"] } } },
+      { actions: actions.slice(0, 3) }, { actions: actions.slice(1) }, { actions: [] },
+      { actions: [...actions, actions[3]] }, { actions: [...actions, { ...actions[3], id: "other" }] },
+      { actions: [{ ...actions[0], intent: "implement" }, actions[3]] },
+      { actions: [actions[0], { ...actions[3], label: "Always allow" }] },
+      { mcp: { server: "other", tool: "progress_show" } }, { name: "paseo.other" },
+    ]) {
+      const changed = { ...current, pendingPermissions: [{ ...codexProgress, ...change }] };
+      expect(reviewItems(changed)[0]?.actionable).toBe(false);
+      expect(await respondOnce(handle(changed), row, "allow")).toBe("stale");
+    }
+  });
+
   it("starts long commands, descriptions and fallback titles in compact mode", () => {
     expect(compactReview(item())).toBe(false);
     expect(compactReview({ ...item(), details: "line\n".repeat(5) })).toBe(true);
@@ -43,6 +80,44 @@ describe("AgentTower task reviews", () => {
       expect(await respondOnce(api, row, behavior)).toBe("sent");
       expect(api.respondToPermission).toHaveBeenCalledWith({ requestId: acp.id, response: { behavior, selectedActionId: behavior } });
     }
+  });
+
+  it("counts a mirrored AGY command once while preserving notification options and review limits", async () => {
+    const withCommand = (line: string, timeout = 120) => ({ ...gravity, pendingPermissions: [{
+      ...acp, title: line, input: { ...acp.input, CommandLine: line, NotificationTimeoutSeconds: timeout },
+      detail: { type: "shell", command: line },
+    }] });
+    const line = "Write-Output ".padEnd(8044, "x");
+    const current = withCommand(line);
+    const row = reviewItems(current)[0]!;
+    expect(row.actionable).toBe(true);
+    expect(compactReview(row)).toBe(true);
+    expect(row.details.startsWith(line)).toBe(true);
+    expect(row.details.split(line)).toHaveLength(2);
+    expect(row.details).toContain('"NotificationTimeoutSeconds": 120');
+    for (const behavior of ["allow", "deny"] as const) {
+      const api = handle(current);
+      expect(await respondOnce(api, row, behavior)).toBe("sent");
+      expect(api.respondToPermission).toHaveBeenCalledWith({ requestId: acp.id,
+        response: { behavior, selectedActionId: behavior } });
+    }
+    expect(await respondOnce(handle(withCommand(line, 121)), row, "allow")).toBe("stale");
+    expect(reviewItems(withCommand("x".repeat(12001)))[0]?.actionable).toBe(false);
+    expect(reviewItems(withCommand("password=example"))[0]?.actionable).toBe(false);
+  });
+
+  it("shows matching working directories once and preserves additional shell details", () => {
+    const line = "Write-Output ".padEnd(8044, "x");
+    const itemFor = (cwd: string) => reviewItems({ ...gravity, pendingPermissions: [{
+      ...acp, input: { CommandLine: line, Cwd: "/work", NotificationTimeoutSeconds: 120 },
+      detail: { type: "shell", command: line, cwd, extraOption: "review this" },
+    }] })[0]!;
+    const row = itemFor("/work");
+    expect(row.actionable).toBe(true);
+    expect(row.details.startsWith("cwd: /work\n" + line)).toBe(true);
+    expect(row.details.split("/work")).toHaveLength(2);
+    expect(row.details).toContain("review this");
+    expect(itemFor("/elsewhere").actionable).toBe(false);
   });
 
   it("distinguishes explicit one-time actions from persistent choices and changed options", async () => {

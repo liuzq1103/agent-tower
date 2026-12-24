@@ -1,16 +1,18 @@
-import type { PluginScreenProps } from "@getpaseo/plugin/client";
-import { useHosts, usePaseo, useSettings } from "@getpaseo/plugin/client";
-import { useQuery } from "@tanstack/react-query";
+import { WidgetPanel } from "./widget/WidgetPanel";
+import type { PluginScreenProps, PluginSurfaceProps } from "@getpaseo/plugin/client";
+import { useHosts, usePaseo, useRpc, useSettings } from "@getpaseo/plugin/client";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { Pressable, Switch, Text, TextInput, View } from "react-native";
 import { defaultTowerSettings, languages, quotaSources, towerSettings, type TowerSettings } from "../shared/tower-settings";
 import { remoteHosts } from "./activity-hosts";
+import { proxySecretStatusRpc, proxySecretValue, proxySecretWriteRpc, type ProxySecretUpdate } from "../shared/tower-proxy";
 import { TowerLanguage, useTowerTranslation } from "./i18n";
 
 type Colors = PluginScreenProps["theme"]["colors"];
 
-const sourceLabels = {
+export const sourceLabels = {
   auto: "tower.sourceAuto", paseo: "tower.sourcePaseo", magpie: "tower.sourceMagpie",
   both: "tower.sourceBoth", external: "tower.sourceExternal",
 } as const;
@@ -29,7 +31,7 @@ function OptionGroup<T extends string>({ values, current, change, colors, label,
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, maxWidth: "100%" }}>
       {values.map((item) => (
         <Pressable key={item} accessibilityRole="button" disabled={disabled}
-          accessibilityState={{ selected: item === current, disabled }} onPress={() => change(item)}
+          aria-selected={item === current} aria-disabled={disabled} onPress={() => change(item)}
           style={{ paddingVertical: 6, paddingHorizontal: 9, borderRadius: 7, borderWidth: 1,
             borderColor: item === current ? colors.accent : colors.border,
             backgroundColor: item === current ? colors.accent : colors.surface1 }}>
@@ -100,15 +102,32 @@ function RemoteHostOptions({ hostId, ignored, change, colors }: {
   );
 }
 
-function SettingsForm({ settings, colors, hostId }: { settings: Ready; colors: Colors; hostId: string }) {
+function SettingsForm({ settings, colors, hostId, saving, secretError, save }: {
+  settings: Ready; colors: Colors; hostId: string; saving: boolean; secretError: boolean;
+  save: (values: TowerSettings, update?: ProxySecretUpdate) => Promise<void>;
+}) {
   const { t } = useTowerTranslation();
   const [draft, setDraft] = useState(settings.values);
   const [port, setPort] = useState(String(settings.values.magpiePort));
+  const [proxyPort, setProxyPort] = useState(String(settings.values.proxyPort ?? 9090));
+  const [secret, setSecret] = useState("");
+  const [clear, setClear] = useState(false);
+  const status = useRpc(proxySecretStatusRpc);
+  const info = useQuery({
+    queryKey: ["agent-tower", "proxy-secret-status", hostId],
+    queryFn: () => status({}), enabled: draft.proxyEnabled, retry: false, gcTime: 0,
+  });
+  const stored = info.data;
+  const editable = !info.isError && (stored?.source === "empty" || stored?.source === "saved");
+  const changing = draft.proxyEnabled && (clear || !!secret);
+  const mismatch = draft.proxyEnabled && stored?.port != null && stored.port !== Number(proxyPort);
+  const invalidSecret = changing && (!editable || (!clear && !proxySecretValue.safeParse(secret).success));
   const [refresh, setRefresh] = useState(String(settings.values.refreshSeconds));
   const [quotaRefresh, setQuotaRefresh] = useState(String(settings.values.quotaRefreshSeconds));
   const [advanced, setAdvanced] = useState(false);
   const result = towerSettings.schema.safeParse({
-    ...draft, magpiePort: Number(port), refreshSeconds: Number(refresh), quotaRefreshSeconds: Number(quotaRefresh),
+    ...draft, magpiePort: Number(port), proxyPort: draft.proxyEnabled ? Number(proxyPort) : draft.proxyPort,
+    refreshSeconds: Number(refresh), quotaRefreshSeconds: Number(quotaRefresh),
   });
   const change = <Key extends keyof TowerSettings>(key: Key, value: TowerSettings[Key]) =>
     setDraft((current) => ({ ...current, [key]: value }));
@@ -116,6 +135,7 @@ function SettingsForm({ settings, colors, hostId }: { settings: Ready; colors: C
     borderRadius: 7, borderColor: colors.border, paddingVertical: 8, paddingHorizontal: 10 };
   const label = { color: colors.foreground, fontWeight: "600" as const };
   const hint = { color: colors.foregroundMuted, fontSize: 12, lineHeight: 18 };
+  const disabled = settings.saving || saving || !result.success || invalidSecret || (mismatch && !changing);
   return (
     <View style={{ gap: 16 }}>
       <View style={{ gap: 7 }}>
@@ -129,6 +149,11 @@ function SettingsForm({ settings, colors, hostId }: { settings: Ready; colors: C
       </View>
       <RemoteHostOptions hostId={hostId} ignored={draft.ignoredHosts}
         change={(ignoredHosts) => change("ignoredHosts", ignoredHosts)} colors={colors} />
+      <View style={{ gap: 4 }}>
+        <ToggleField colors={colors} label={t("tower.showTokenUsage")} value={draft.showTokenUsage}
+          onChange={showTokenUsage => change("showTokenUsage", showTokenUsage)} />
+        <Text style={hint}>{t("tower.tokenHint")}</Text>
+      </View>
       <ToggleField colors={colors} label={t("tower.showAccountNames")} value={draft.showAccountNames}
         onChange={(value) => change("showAccountNames", value)} />
       <ToggleField colors={colors} label={t("tower.showApprovals")} value={draft.showApprovals}
@@ -136,7 +161,34 @@ function SettingsForm({ settings, colors, hostId }: { settings: Ready; colors: C
       <ToggleField colors={colors} label={t("tower.animate")} value={draft.animate}
         onChange={(value) => change("animate", value)} />
       <Text style={hint}>{t("tower.animateHelp")}</Text>
-      <Pressable accessibilityRole="button" accessibilityState={{ expanded: advanced }} onPress={() => setAdvanced((value) => !value)}>
+      <View style={{ gap: 7 }}>
+        <ToggleField colors={colors} label={t("tower.proxyToggle")} value={draft.proxyEnabled}
+          onChange={value => { change("proxyEnabled", value); setSecret(""); setClear(false); }} />
+        {draft.proxyEnabled ? <>
+          <Text style={hint}>{t("tower.proxyHelp")}</Text>
+          <Text style={label}>{t("tower.proxyPort")}</Text>
+          <TextInput accessibilityLabel={t("tower.proxyPort")} value={proxyPort} keyboardType="number-pad"
+            onChangeText={text => setProxyPort(text.replace(/\D/g, ""))} maxLength={5} style={inputStyle} />
+          <Text style={label}>{t("tower.secretLabel")}</Text>
+          {editable ? <>
+            <TextInput accessibilityLabel={t("tower.secretLabel")} secureTextEntry autoCapitalize="none"
+              autoComplete="off" autoCorrect={false} editable={!clear && !saving} value={secret} onChangeText={setSecret}
+              placeholder={t(stored.source === "saved" ? "tower.secretSaved" : "tower.secretOptional")}
+              placeholderTextColor={colors.foregroundMuted} style={inputStyle} />
+            <Text style={hint}>{t("tower.secretHint")}</Text>
+            {stored.source === "saved" ? <ToggleField colors={colors} label={t("tower.secretClear")}
+              value={clear} onChange={value => { setSecret(""); setClear(value); }} /> : null}
+          </> : <Text style={hint}>{t(info.isLoading ? "loading" : stored?.source === "environment"
+            ? "tower.secretEnvironment" : "tower.secretUnavailable")}</Text>}
+          {mismatch && !changing ? <Text accessibilityRole="alert" style={{ ...hint, color: colors.statusWarning }}>
+            {t("tower.secretPort", { port: String(stored.port) })}
+          </Text> : null}
+          {invalidSecret || secretError ? <Text accessibilityRole="alert" style={{ ...hint, color: colors.statusDanger }}>
+            {t(invalidSecret ? "tower.secretInvalid" : "tower.secretFailed")}
+          </Text> : null}
+        </> : null}
+      </View>
+      <Pressable accessibilityRole="button" aria-expanded={advanced} onPress={() => setAdvanced((value) => !value)}>
         <Text style={{ color: colors.accent, fontWeight: "700" }}>{t("tower.advanced")} {advanced ? "−" : "+"}</Text>
       </Pressable>
       {advanced ? <View style={{ gap: 13, borderTopWidth: 1, borderColor: colors.border, paddingTop: 12 }}>
@@ -167,11 +219,15 @@ function SettingsForm({ settings, colors, hostId }: { settings: Ready; colors: C
       {!result.success || settings.saveError ? <Text accessibilityRole="alert" style={{ color: colors.statusWarning }}>
         {t(settings.saveError ? "tower.settingsError" : "tower.settingsValidation")}
       </Text> : null}
-      <Pressable accessibilityRole="button" disabled={settings.saving || !result.success}
-        onPress={() => { if (result.success) void settings.save(result.data, settings.revision); }}
+      <Pressable accessibilityRole="button" disabled={disabled}
+        onPress={() => {
+          if (disabled || !result.success) return;
+          void save(result.data, changing && stored ? { port: result.data.proxyPort,
+            revision: stored.revision, secret: clear ? null : secret.trim() } : undefined);
+        }}
         style={{ alignSelf: "flex-start", paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8,
-          backgroundColor: colors.accent, opacity: settings.saving || !result.success ? 0.5 : 1 }}>
-        <Text style={{ color: colors.accentForeground, fontWeight: "700" }}>{t("tower.save")}</Text>
+          backgroundColor: colors.accent, opacity: disabled ? 0.5 : 1 }}>
+        <Text style={{ color: colors.accentForeground, fontWeight: "700" }}>{t(saving ? "loading" : "tower.save")}</Text>
       </Pressable>
     </View>
   );
@@ -183,18 +239,62 @@ function SettingsBody({ settings, colors, hostId }: {
   hostId: string;
 }) {
   const { t } = useTowerTranslation();
+  const write = useRpc(proxySecretWriteRpc);
+  const client = useQueryClient();
+  const [saving, setSaving] = useState(false);
+  const [secretError, setSecretError] = useState(false);
+  const [generation, setGeneration] = useState(0);
+  // Keep the write alive across the settings revision change. Only the
+  // dedicated RPC receives the secret, never the general settings document.
+  const save = async (values: TowerSettings, update?: ProxySecretUpdate) => {
+    if (settings.status !== "ready" || saving) return;
+    setSaving(true);
+    setSecretError(false);
+    try {
+      if (!await settings.save(values, settings.revision) || !update) return;
+      const changed = await write(update).then(reply => reply.changed, () => false);
+      setSecretError(!changed);
+      await client.invalidateQueries({ queryKey: ["agent-tower", "proxy-secret-status", hostId] });
+      if (changed) {
+        setGeneration(value => value + 1);
+        await client.invalidateQueries({ queryKey: ["agent-tower", "proxy", hostId] });
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
   return (
     <ScrollView contentContainerStyle={{ padding: 20, gap: 12, maxWidth: 640 }}>
       <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 19, fontWeight: "700" }}>{t("tower.settings")}</Text>
-      {settings.status === "ready" ? <SettingsForm key={settings.revision} settings={settings} colors={colors} hostId={hostId} /> : (
+      {settings.status === "ready" ? <SettingsForm key={settings.revision + ":" + generation} settings={settings} colors={colors}
+        hostId={hostId} saving={saving} secretError={secretError} save={save} /> : (
         <Text style={{ color: colors.foregroundMuted }}>{t(settings.status === "loading" ? "loading" : "tower.settingsError")}</Text>
       )}
     </ScrollView>
   );
 }
 
-export function TowerSettingsScreen({ theme, host }: Pick<PluginScreenProps, "theme" | "host">) {
+type SettingsProps = PluginSurfaceProps & { onOpenDashboard: () => void };
+
+function SettingsTabs(props: SettingsProps & { settings: ReturnType<typeof useSettings<typeof towerSettings.schema>> }) {
+  const { theme, host, settings } = props;
+  const { t } = useTowerTranslation();
+  const [tab, setTab] = useState<"general" | "widget">("general");
+  const tabs = <OptionGroup values={["general", "widget"] as const} current={tab} change={setTab} colors={theme.colors}
+    label={value => t(value === "general" ? "tower.general" : "tower.iphoneWidget")} />;
+  return (
+    <View style={{ flex: 1 }}>
+      {tab === "general" && <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>{tabs}</View>}
+      <View style={{ flex: 1, display: tab === "general" ? "flex" : "none" }}>
+        <SettingsBody settings={settings} colors={theme.colors} hostId={host.id} />
+      </View>
+      {tab === "widget" && <WidgetPanel tabs={tabs} onOpenDashboard={props.onOpenDashboard} theme={theme} host={host} layout={{ ...props.layout, compact: true }} />}
+    </View>
+  );
+}
+
+export function TowerSettingsScreen(props: SettingsProps) {
   const settings = useSettings(towerSettings);
   const language = settings.status === "ready" ? settings.values.language : defaultTowerSettings.language;
-  return <TowerLanguage.Provider value={language}><SettingsBody settings={settings} colors={theme.colors} hostId={host.id} /></TowerLanguage.Provider>;
+  return <TowerLanguage.Provider value={language}><SettingsTabs key={props.host.id} {...props} settings={settings} /></TowerLanguage.Provider>;
 }

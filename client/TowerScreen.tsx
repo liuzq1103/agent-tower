@@ -1,23 +1,24 @@
 import type { PaseoApi } from "@getpaseo/client";
 import type { PluginScreenProps, PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { useRpc } from "@getpaseo/plugin/client";
-import { Loading, ScrollView, SidebarRow } from "@getpaseo/plugin/client/ui";
+import { Icon, Loading, ScrollView, SidebarRow } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, Switch, Text, TextInput, View } from "react-native";
 import { filterActivity, taskReviews, type ActivityFilter, type ReviewItem } from "../shared/tower-review";
 import { ReviewQueue } from "./ReviewQueue";
 import { ResumeSettings } from "./ResumeSettings";
+import { RecentSessions } from "./RecentSessions";
 import type { ProjectSection } from "./resume-projects";
 import { QuotaResume, useQuotaStops } from "./QuotaResume";
 import type { ProjectRule } from "../shared/tower-resume";
 import { agentActivity, type DashboardAgent } from "../shared/agent-tree";
-import { activeRows, isInFlight, orchestrationGroups, projectColumns, towerCallsRpc, type TowerCall } from "../shared/tower-calls";
+import { activeRows, isInFlight, orchestrationGroups, paseoModel, PROJECT_GAP, projectColumns, towerCallsRpc, type TowerCall } from "../shared/tower-calls";
 import { useDashboardData } from "./AgentDashboard";
 import { useHostProjects, useRemoteActivity } from "./RemoteActivity";
 import { TowerLanguage, useTowerTranslation } from "./i18n";
 import { AgentActivityRow, agentLabel, useOrchestrationMotion } from "./ProjectActivity";
-import { SubscriptionQuotas } from "./SubscriptionQuotas";
+import { DashboardOverview } from "./DashboardOverview";
 
 export const TOWER_SCREEN_ID = "tower-active";
 
@@ -50,34 +51,37 @@ function ProjectCard({ project, editResume, rule, rows, width, colors, compact, 
   const working = rows.filter(({ agent }) => agentActivity(agent) === "working").length;
   const awaiting = rows.filter(({ agent }) => agentActivity(agent) === "awaiting").length;
   return (
-    <View style={{ width: width ?? "100%", gap: 10, padding: compact ? 12 : 16,
+    <View style={{ width: width ?? "100%", maxWidth: "100%", minWidth: 0, gap: 8, padding: compact ? 12 : 16,
       borderWidth: 1, borderColor: colors.border, borderRadius: 14, backgroundColor: colors.surface1 }}>
-      <View style={{ flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
         <View style={{ flex: 1, gap: 5, minWidth: 0 }}>
           <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
-            <Text accessibilityRole="header" numberOfLines={2} style={{ color: colors.foreground, fontSize: 16, fontWeight: "700" }}>{project.name}</Text>
+            <Text accessibilityRole="header" numberOfLines={2} style={{ maxWidth: "100%", minWidth: 0, color: colors.foreground, fontSize: 16, fontWeight: "700" }}>{project.name}</Text>
             {hostLabel ? <Text numberOfLines={1} style={{ maxWidth: "100%", fontSize: 12, color: colors.accent,
               backgroundColor: colors.surface2, borderRadius: 6, paddingVertical: 4, paddingHorizontal: 8 }}>{hostLabel}</Text> : null}
-            {editResume ? <Pressable accessibilityRole="button" onPress={editResume} style={{ paddingVertical: 5, paddingHorizontal: 8,
-                borderRadius: 7, backgroundColor: colors.surface2 }}>
-              <Text style={{ color: rule?.enabled ? colors.accent : colors.foregroundMuted, fontSize: 12 }}>
-                {t(rule?.enabled ? "tower.resumeOn" : "tower.resumeOff")}
-              </Text>
-            </Pressable> : null}
-            {working ? <Text style={{ color: colors.accent, fontWeight: "600", fontSize: 12 }}>{t("tower.workingCount", { count: working })}</Text> : null}
+            {working && (!showTree || rows.length > 1) ? <Text style={{ color: colors.accent, fontWeight: "600", fontSize: 12 }}>{t("tower.workingCount", { count: working })}</Text> : null}
             {awaiting ? <Text style={{ color: colors.statusWarning, fontSize: 12 }}>{t("tower.awaitingCount", { count: awaiting })}</Text> : null}
             {!working && !awaiting ? <Text style={{ color: colors.statusSuccess, fontSize: 12 }}>{t("tower.recentlyReturned")}</Text> : null}
           </View>
         </View>
-        <Pressable accessibilityRole="button" accessibilityState={{ expanded: showTree }} onPress={() => setShowTree((value) => !value)}
-          hitSlop={6} style={{ paddingHorizontal: 4, paddingVertical: 3 }}>
-          <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{t(showTree ? "tower.hideTree" : "tower.showTree")} {showTree ? "−" : "+"}</Text>
+        {editResume ? <Pressable accessibilityRole="button" onPress={editResume} hitSlop={4} style={{ paddingVertical: 6, paddingHorizontal: 8,
+            borderRadius: 7, backgroundColor: colors.surface2 }}>
+          <Text style={{ color: rule?.enabled ? colors.accent : colors.foregroundMuted, fontSize: 12 }}>
+            {t(rule?.enabled ? "tower.resumeOn" : "tower.resumeOff")}
+          </Text>
+        </Pressable> : null}
+        <Pressable accessibilityRole="button" accessibilityLabel={t(showTree ? "tower.hideTree" : "tower.showTree") + " · " + project.name}
+          aria-expanded={showTree} onPress={() => setShowTree(value => !value)}
+          hitSlop={4} style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center" }}>
+          <Icon name={showTree ? "ChevronUp" : "ChevronDown"} size={16} color={colors.foregroundMuted} />
         </Pressable>
       </View>
       {showTree ? groups.map(({ leader, rows: members }) => {
         const delegates = members.some(({ agent }) => agent.id !== leader.id);
         const live = members.find(({ agent }) => agent.id === leader.id)?.calls.filter(isInFlight);
         const primary = live?.length === 1 ? live[0] : undefined;
+        const native = paseoModel(leader);
+        const model = primary?.model || native.model;
         const inProgress = members.some(({ agent, calls }) => agentActivity(agent) === "working" || calls.some(isInFlight));
         return (
           <View key={leader.id} style={{ flexDirection: wide && delegates ? "row" : "column", alignItems: "stretch" }}>
@@ -88,8 +92,8 @@ function ProjectCard({ project, editResume, rule, rows, width, colors, compact, 
                   backgroundColor: colors.surface2 }}>
                   <Text style={{ color: inProgress ? colors.accent : colors.foregroundMuted, fontSize: 11, fontWeight: "600" }}>{t("tower.flowParent")}</Text>
                   <Text style={{ color: colors.foreground, fontWeight: "700", fontSize: 13 }} numberOfLines={2}>{agentLabel(leader)}</Text>
-                  {primary?.model || leader.model ? <Text style={{ color: colors.foregroundMuted, fontSize: 11 }} numberOfLines={2}>
-                    {primary?.model || leader.model}
+                  {model ? <Text style={{ color: colors.foregroundMuted, fontSize: 11 }} numberOfLines={3}>
+                    {t(primary?.model ? primary.modelSource === "served" ? "tower.servedModel" : "tower.targetModel" : native.source)} · {model}
                   </Text> : null}
                   {primary?.accountName ? <Text numberOfLines={1} ellipsizeMode="middle"
                     style={{ color: colors.accent, fontSize: 11 }}>{primary.accountName}</Text> : null}
@@ -134,7 +138,7 @@ export function TowerSidebarItem({ currentScreen, openScreen }: PluginSidebarIte
   );
 }
 
-type TowerScreenProps = PluginScreenProps & { openSettings: () => void };
+type TowerScreenProps = PluginScreenProps & { openSettings: () => void; openWidget: () => void };
 
 export function TowerScreen(props: TowerScreenProps) {
   return <HostDashboard key={props.host.id} {...props} />;
@@ -145,15 +149,20 @@ function HostDashboard(props: TowerScreenProps) {
   return <TowerLanguage.Provider value={data.routing.config.language}><TowerScreenContent {...props} data={data} /></TowerLanguage.Provider>;
 }
 
-function TowerScreenContent({ theme, host, layout, navigation, openSettings, data }: TowerScreenProps & { data: ReturnType<typeof useDashboardData> }) {
+function TowerScreenContent({ theme, host, layout, navigation, params, openSettings, openWidget, data }: TowerScreenProps & { data: ReturnType<typeof useDashboardData> }) {
   const { t } = useTowerTranslation();
   const { colors } = theme;
   const { settings, config, status } = data.routing;
   const animate = useOrchestrationMotion(config.animate);
   const readCalls = useRpc(towerCallsRpc);
-  const { stops, rules, ready: resumeReady, error: resumeError } = useQuotaStops(host.id);
+  const { stops, rules, recent, ready: resumeReady, error: resumeError } = useQuotaStops(host.id);
+  const [showSearch, setShowSearch] = useState(false);
+  const [showTools, setShowTools] = useState(false);
+  const [showRecent, setShowRecent] = useState(false);
   const [resumePanel, setResumePanel] = useState<{ host: string; projectId?: string }>();
   const [allowPanel, setAllowPanel] = useState(false);
+  const allowProjects = useMemo(() => [...new Set([...config.autoAllowProjects, ...config.autoAllowProgressProjects])],
+    [config.autoAllowProjects, config.autoAllowProgressProjects]);
   const trace = useQuery({
     queryKey: ["agent-tower", "calls", host.id, config.magpiePort, config.showAccountNames],
     queryFn: () => readCalls({}),
@@ -239,13 +248,39 @@ function TowerScreenContent({ theme, host, layout, navigation, openSettings, dat
     const matched = filterActivity(section.rows, section.project.name + " " + section.label, filter, search);
     return matched.length ? [{ ...section, rows: matched }] : [];
   });
-  const gap = 14;
-  const columns = layout.compact ? 1 : projectColumns(visible.length, width);
-  const cardWidth = width ? Math.floor((width - (columns - 1) * gap) / columns) : undefined;
-  const routeLabel = status === "off" ? "tower.routeNative" : status === "offline" ? "tower.magpieOffline"
+  const gap = PROJECT_GAP;
+  const columns = projectColumns(visible.length, width);
+  // Leave a subpixel of tolerance for onLayout rounding at fractional display scales.
+  const cardWidth = width ? Math.floor((width - (columns - 1) * gap - 0.5) / columns) : undefined;
+  const compact = width ? width < 670 : layout.compact;
+  const searchable = active.length > 0 || !!search || filter !== "all";
+  const toolbar = width >= (filters.length === 4 ? 1200 : 1090);
+  const searchControls = searchable ? (
+    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center", flexGrow: toolbar ? 1 : undefined, minWidth: 0 }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+        {filters.map(([id, label]) => (
+          <Pressable key={id} accessibilityRole="button" aria-selected={filter === id}
+            onPress={() => setFilter(id)} style={{ minHeight: 40, justifyContent: "center", paddingHorizontal: 12, borderRadius: 8,
+              backgroundColor: filter === id ? colors.accent : colors.surface1 }}>
+            <Text style={{ fontSize: 12, fontWeight: "600", color: filter === id ? colors.accentForeground
+              : id === "awaiting" ? colors.statusWarning : colors.foreground }}>{label}</Text>
+          </Pressable>
+        ))}
+      </View>
+      {(!compact || showSearch || search) ? <View style={{ flexDirection: "row", flexGrow: 1, flexBasis: compact ? "100%" : toolbar ? 192 : 240, flexShrink: 1, maxWidth: compact ? "100%" : toolbar ? 300 : 360, alignItems: "center", marginLeft: "auto",
+        borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
+        <TextInput autoFocus={compact && showSearch} accessibilityLabel={t("tower.searchActivity")} value={search} onChangeText={setSearch}
+          placeholder={t("tower.searchActivity")} placeholderTextColor={colors.foregroundMuted} autoCapitalize="none"
+          style={{ flex: 1, minWidth: 0, padding: 9, fontSize: 13, color: colors.foreground }} />
+        {search ? <Pressable accessibilityRole="button" accessibilityLabel={t("tower.clearSearch")} onPress={() => setSearch("")}
+          style={{ paddingHorizontal: 12, paddingVertical: 6 }}><Text style={{ color: colors.foreground }}>×</Text></Pressable> : null}
+      </View> : null}
+    </View>
+  ) : null;
+  const routeLabel = status === "off" ? "tower.magpieOff" : status === "offline" ? "tower.magpieOffline"
     : status === "partial" ? "tower.magpiePartial" : status === "loading" ? "loading" : "tower.magpieReady";
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: colors.surface0 }} contentContainerStyle={{ padding: layout.compact ? 12 : 20, gap: 16 }}>
+    <ScrollView style={{ flex: 1, backgroundColor: colors.surface0 }} contentContainerStyle={{ paddingHorizontal: layout.compact ? 12 : 20, paddingVertical: 12, gap: 12 }}>
       {monitors}
       <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
@@ -255,22 +290,32 @@ function TowerScreenContent({ theme, host, layout, navigation, openSettings, dat
           </View>
           <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 21, fontWeight: "700" }}>AgentTower</Text>
         </View>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 10, maxWidth: "100%" }}>
-          <Text style={{ flexShrink: 1, color: status === "offline" || status === "partial" ? colors.statusWarning : colors.foregroundMuted, fontSize: 12 }}>
-            {t(routeLabel)}
-          </Text>
-          <Switch accessibilityLabel={t("tower.magpieEnabled")} value={config.magpieEnabled}
-            disabled={settings.status !== "ready" || settings.saving}
-            onValueChange={(magpieEnabled) => {
-              if (settings.status === "ready") void settings.save({ ...config, magpieEnabled }, settings.revision);
-            }} />
-          <Pressable accessibilityRole="button" onPress={openSettings}
-            style={{ paddingVertical: 5, paddingHorizontal: 8, borderRadius: 6, borderWidth: 1, borderColor: colors.border }}>
-            <Text style={{ color: colors.foreground, fontSize: 12 }}>{t("tower.preferences")}</Text>
-          </Pressable>
+        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8, maxWidth: "100%" }}>
+          {!compact && <>
+            <Text style={{ flexShrink: 1, color: status === "offline" || status === "partial" ? colors.statusWarning : colors.foregroundMuted, fontSize: 12 }}>
+              {t(routeLabel)}
+            </Text>
+            <Switch accessibilityLabel={t("tower.magpieEnabled")} value={config.magpieEnabled}
+              disabled={settings.status !== "ready" || settings.saving}
+              onValueChange={(magpieEnabled) => {
+                if (settings.status === "ready") void settings.save({ ...config, magpieEnabled }, settings.revision);
+              }} />
+          </>}
+          {(["Smartphone", "Settings"] as const).map(icon => (
+            <Pressable key={icon} accessibilityRole="button" onPress={icon === "Settings" ? openSettings : openWidget}
+              accessibilityLabel={t(icon === "Settings" ? "tower.preferences" : "tower.iphoneWidget")}
+              style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 40, minWidth: 40,
+                justifyContent: "center", paddingHorizontal: 12, borderRadius: 8, backgroundColor: pressed ? colors.surface2 : colors.surface1 })}>
+              <Icon name={icon} size={16} color={colors.foreground} />
+              {!compact && <Text style={{ color: colors.foreground, fontSize: 13 }}>
+                {t(icon === "Settings" ? "tower.preferences" : "tower.iphone")}
+              </Text>}
+            </Pressable>
+          ))}
         </View>
       </View>
-      <SubscriptionQuotas hostId={host.id} config={config} settings={settings} colors={colors} compact={layout.compact} />
+      {settings.status === "ready" && <DashboardOverview host={host} colors={colors} config={config} settings={settings}
+        width={width} initialQuota={params.view === "subscriptions"} local={!selected || selected.id === host.id} />}
       {settings.saveError || settings.status === "invalid" || settings.status === "error" ? (
         <Text accessibilityRole="alert" style={{ color: colors.statusDanger, fontSize: 12 }}>{t("tower.settingsError")}</Text>
       ) : null}
@@ -278,45 +323,51 @@ function TowerScreenContent({ theme, host, layout, navigation, openSettings, dat
         <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 16, fontWeight: "700" }}>{t("tower.activeProjects")}</Text>
         {scope.some(source => source.feed) ? <Text style={{ color: colors.foregroundMuted, backgroundColor: colors.surface2, borderRadius: 9,
           paddingHorizontal: 7, paddingVertical: 2, fontSize: 12 }}>{visible.length}</Text> : null}
-        {resumeReady && (!selected || selected.id === host.id) && (sections.length || enabledRules) ? <Pressable accessibilityRole="button"
-          onPress={() => setResumePanel({ host: host.id })} style={{ padding: 8, borderRadius: 8, backgroundColor: colors.surface1 }}>
-          <Text style={{ fontSize: 12, color: colors.foreground }}>{t("tower.resumeSettings")} · {enabledRules}</Text>
-        </Pressable> : null}
-        {settings.status === "ready" && (!selected || selected.id === host.id) && (sections.length || config.autoAllowProjects.length) ? (
-          <Pressable accessibilityRole="button" onPress={() => setAllowPanel(true)}
-            style={{ padding: 8, borderRadius: 8, backgroundColor: colors.surface1 }}>
-            <Text style={{ fontSize: 12, color: config.autoAllowProjects.length ? colors.accent : colors.foreground }}>
-              {t("tower.autoAllow")} · {config.autoAllowProjects.length}
-            </Text>
+        {toolbar && searchable ? searchControls : <View style={{ flex: 1 }} />}
+        {compact && searchable && (
+          <Pressable accessibilityRole="button" accessibilityLabel={t("tower.searchActivity")}
+            aria-expanded={showSearch || !!search}
+            onPress={() => { setShowSearch(!(showSearch || search)); if (search) setSearch(""); }}
+            style={{ minWidth: 40, minHeight: 40, alignItems: "center", justifyContent: "center" }}>
+            <Icon name="Search" color={showSearch || search ? colors.accent : colors.foregroundMuted} size={18} />
           </Pressable>
-        ) : null}
-        {active.length > 0 || search || filter !== "all" ? <>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          {filters.map(([id, label]) => (
-            <Pressable key={id} accessibilityRole="button" accessibilityState={{ selected: filter === id }}
-              onPress={() => setFilter(id)} style={{ paddingVertical: 8, paddingHorizontal: 10, borderRadius: 8,
-                backgroundColor: filter === id ? colors.accent : colors.surface1 }}>
-              <Text style={{ fontSize: 12, fontWeight: "600", color: filter === id ? colors.accentForeground
-                : id === "awaiting" ? colors.statusWarning : colors.foreground }}>{label}</Text>
+        )}
+        {compact && (!selected || selected.id === host.id) && !!(sections.length || recent.length || enabledRules || allowProjects.length) && (
+          <Pressable accessibilityRole="button" onPress={() => setShowTools(value => !value)}
+            aria-expanded={showTools} accessibilityLabel={t("tower.projectTools")} style={{ minHeight: 40,
+              flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 8 }}>
+            <Text style={{ color: colors.accent, fontWeight: "600", fontSize: 12 }}>{t(width < 350 ? "tower.toolsShort" : "tower.projectTools")}</Text>
+            <Icon name={showTools ? "ChevronUp" : "ChevronDown"} size={14} color={colors.accent} />
+          </Pressable>
+        )}
+        {(!compact || showTools) && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, maxWidth: "100%", flexBasis: compact ? "100%" : undefined }}>
+          {resumeReady && (!selected || selected.id === host.id) && (sections.length || enabledRules) ? <Pressable accessibilityRole="button"
+            onPress={() => setResumePanel({ host: host.id })} style={{ padding: 8, borderRadius: 8, backgroundColor: colors.surface1 }}>
+            <Text style={{ fontSize: 12, color: colors.foreground }}>{t("tower.resumeSettings")}{enabledRules ? " · " + enabledRules : ""}</Text>
+          </Pressable> : null}
+          {resumeReady && (!selected || selected.id === host.id) && recent.length > 0 ? (
+            <Pressable accessibilityRole="button" onPress={() => setShowRecent(true)}
+              style={{ padding: 8, borderRadius: 8, backgroundColor: colors.surface1 }}>
+              <Text style={{ fontSize: 12, color: colors.foreground }}>{t("tower.recentSessions")} · {recent.length}</Text>
             </Pressable>
-          ))}
-          </View>
-          <View style={{ flexDirection: "row", flexGrow: 1, flexBasis: 240, maxWidth: 360, alignItems: "center", marginLeft: "auto",
-            borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
-            <TextInput accessibilityLabel={t("tower.searchActivity")} value={search} onChangeText={setSearch}
-              placeholder={t("tower.searchActivity")} placeholderTextColor={colors.foregroundMuted} autoCapitalize="none"
-              style={{ flex: 1, minWidth: 0, padding: 9, fontSize: 13, color: colors.foreground }} />
-            {search ? <Pressable accessibilityRole="button" accessibilityLabel={t("tower.clearSearch")} onPress={() => setSearch("")}
-              style={{ paddingHorizontal: 12, paddingVertical: 6 }}><Text style={{ color: colors.foreground }}>×</Text></Pressable> : null}
-          </View>
-        </> : null}
+          ) : null}
+          {settings.status === "ready" && (!selected || selected.id === host.id) && (sections.length || allowProjects.length) ? (
+            <Pressable accessibilityRole="button" onPress={() => setAllowPanel(true)}
+              style={{ padding: 8, borderRadius: 8, backgroundColor: colors.surface1 }}>
+              <Text style={{ fontSize: 12, color: allowProjects.length ? colors.accent : colors.foreground }}>
+                {t("tower.autoAllow")}{allowProjects.length ? " · " + allowProjects.length : ""}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>}
       </View>
+      {!toolbar && searchControls}
       {multiple ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
         {[{ id: undefined, label: t("tower.allHosts"), state: "ready" }, ...sources].map(source => {
           const chosen = source.id === selected?.id;
           const suffix = source.state === "offline" ? t("tower.hostOffline") : source.state === "failed" ? t("tower.hostFailed")
             : source.state === "loading" ? t("loading") : "";
-          return <Pressable key={source.id ?? ""} accessibilityRole="button" accessibilityState={{ selected: chosen }}
+          return <Pressable key={source.id ?? ""} accessibilityRole="button" aria-selected={chosen}
             onPress={() => setSelectedHost(source.id)} style={{ maxWidth: "100%", borderWidth: 1, borderRadius: 8,
               borderColor: chosen ? colors.accent : colors.border, paddingHorizontal: 10, paddingVertical: 7 }}>
             <Text numberOfLines={1} style={{ fontSize: 12, color: chosen ? colors.accent : colors.foregroundMuted }}>
@@ -325,12 +376,16 @@ function TowerScreenContent({ theme, host, layout, navigation, openSettings, dat
           </Pressable>;
         })}
       </View> : null}
+      {showRecent && (!selected || selected.id === host.id) ? <RecentSessions hostId={host.id} colors={colors}
+        sessions={recent} sections={sections} unavailable={!resumeReady} close={() => setShowRecent(false)}
+        open={navigation ? agentId => navigation.openAgent({ agentId, serverId: host.id }) : undefined} /> : null}
       {resumePanel?.host === host.id ? <ResumeSettings hostId={host.id} colors={colors} sections={sections}
         rules={rules} initialProject={resumePanel.projectId} unavailable={resumeError || error} close={() => setResumePanel(undefined)} /> : null}
       {allowPanel && settings.status === "ready" ? <ResumeSettings hostId={host.id} colors={colors} sections={sections}
         rules={rules} unavailable={error || loading} close={() => setAllowPanel(false)}
-        autoAllow={{ ids: config.autoAllowProjects, saving: settings.saving,
-          save: autoAllowProjects => settings.save({ ...config, autoAllowProjects }, settings.revision) }} /> : null}
+        autoAllow={{ ids: allowProjects, files: config.autoAllowProjects, progress: config.autoAllowProgressProjects,
+          saving: settings.saving, save: (scope, ids) => settings.save({ ...config,
+            [scope === "files" ? "autoAllowProjects" : "autoAllowProgressProjects"]: ids }, settings.revision) }} /> : null}
       {pending && !visible.length ? <Loading /> : null}
       {resumeError ? <Text accessibilityRole="alert" style={{ color: colors.statusWarning, fontSize: 12 }}>{t("tower.resumeUnavailable")}</Text> : null}
       {error ? <Text accessibilityRole="alert" style={{ color: colors.statusDanger }}>{t("dashboardError")}</Text> : null}

@@ -14,7 +14,7 @@ import { agentLabel } from "./ProjectActivity";
 type Colors = PluginScreenProps["theme"]["colors"];
 type Preferences = Pick<ProjectRule, "delayMinutes" | "prompt">;
 type ResumeProps = { hostId: string; colors: Colors; rule?: ProjectRule };
-const resumeKey = (hostId: string) => ["agent-tower", "quota-stops", hostId];
+export const resumeKey = (hostId: string) => ["agent-tower", "quota-stops", hostId];
 const row = { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 } as const;
 
 export function useQuotaStops(hostId: string) {
@@ -27,7 +27,7 @@ export function useQuotaStops(hostId: string) {
   });
   const stops = useMemo(() => new Map(query.data?.stops?.map(stop => [stop.agentId, stop])), [query.data]);
   const rules = useMemo(() => new Map(query.data?.rules?.map(rule => [rule.projectId, rule])), [query.data]);
-  return { stops, rules, ready: query.isSuccess, error: query.isError };
+  return { stops, rules, recent: query.data?.recent ?? [], ready: query.isSuccess, error: query.isError };
 }
 
 function useSave(hostId: string, close: () => void) {
@@ -53,7 +53,7 @@ function useSave(hostId: string, close: () => void) {
   return { saving: state === "saving", failed: state === "failed", save };
 }
 
-function Action({ label, colors, onPress, primary, disabled }: {
+export function Action({ label, colors, onPress, primary, disabled }: {
   label: string; colors: Colors; onPress: () => void; primary?: boolean; disabled?: boolean;
 }) {
   return (

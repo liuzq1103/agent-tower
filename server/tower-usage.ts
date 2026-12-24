@@ -197,9 +197,9 @@ function magpieModels(data: unknown): MagpieSource["models"] {
 const noMagpie = (status: "off" | "offline"): MagpieSource => ({ status, quotas: [], models: [], rawSessions: [], sessionCount: null });
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
-async function getQuotaJson(url: URL, fetcher: typeof fetch, forceRefresh = false): Promise<unknown> {
+export async function getQuotaJson(url: URL, fetcher: typeof fetch, forceRefresh = false, timeoutMs = 3_000): Promise<unknown> {
   const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), 3_000);
+  const timer = setTimeout(() => abort.abort(), timeoutMs);
   try {
     const response = await fetcher(url, {
       method: "GET",
@@ -285,6 +285,22 @@ function normalizeExternalQuotaFeed(payload: unknown, seed: string): TowerQuota[
 export function createSubscriptionReader(fetcher: typeof fetch = fetch) {
   type Source = TowerSubscriptions["magpie"];
   const off: Source = { status: "off", quotas: [] };
+  // Dashboard and widget can poll together. Only share an in-flight request
+  // for the same provider context and layout seed. Each caller masks its own result.
+  const pending = new WeakMap<Paseo["providers"], {
+    seed: string; forced: boolean; reading: Promise<TowerSubscriptions["native"]>;
+  }>();
+  const readNative = (providers: Paseo["providers"], seed: string, forced: boolean) => {
+    const prior = pending.get(providers);
+    if (prior?.seed === seed && (prior.forced || !forced)) return prior.reading;
+    const reading = nativeAdapter(providers, seed, forced).read();
+    pending.set(providers, { seed, forced, reading });
+    const clear = () => {
+      if (pending.get(providers)?.reading === reading) pending.delete(providers);
+    };
+    void reading.then(clear, clear);
+    return reading;
+  };
   const cache = new Map<"magpie" | "external", { key: string; expires: number; refreshing: boolean; reading: Promise<Source> }>();
   const load = async (read: () => Promise<TowerQuota[]>): Promise<Source> => {
     try {
@@ -317,7 +333,7 @@ export function createSubscriptionReader(fetcher: typeof fetch = fetch) {
     const useMagpie = mode === "magpie" || mode === "both" || (mode === "auto" && settings.magpieEnabled);
     const externalUrl = mode === "auto" || mode === "external" ? externalQuotaUrl(settings.externalQuotaFeed) : null;
     const [native, magpie, external] = await Promise.all([
-      usePaseo ? nativeAdapter(paseo.providers, seed, forceRefresh).read() : Promise.resolve({ status: "unavailable" as const, quotas: [] }),
+      usePaseo ? readNative(paseo.providers, seed, forceRefresh) : Promise.resolve({ status: "unavailable" as const, quotas: [] }),
       cached("magpie", forceRefresh, useMagpie ? {
         key: `${seed}:${settings.magpiePort}`,
         read: async () => magpieQuotas(await magpieJson(settings.magpiePort, fetcher, forceRefresh)("/v1/magpie/quotas?kept=1"), true, seed),

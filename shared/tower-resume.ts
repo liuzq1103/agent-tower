@@ -34,10 +34,28 @@ const stop = identity.extend({
 });
 
 export type QuotaStop = z.output<typeof stop>;
+const recent = identity.extend({
+  status: z.enum(["idle", "closed"]),
+  projectId: z.string(),
+  title: z.string(),
+  model: z.string(),
+  updatedAt: z.string(),
+  hasError: z.boolean(),
+  state: z.enum(["available", "scheduled", "external", "unconfirmed", "sent"]),
+  reservation: identity.extend({ revision: z.number(), dueAt: z.number().nullable() }).optional(),
+});
+export type RecentSession = z.output<typeof recent>;
+const continuation = identity.extend({ prompt: promptSchema.min(1) });
+export type Continuation = z.output<typeof continuation>;
+export const continueSessionRpc = defineRpc({
+  name: "tower.resume.recent",
+  input: continuation,
+  output: z.object({ state: z.enum(["sent", "stale", "unconfirmed"]) }),
+});
 export const resumeListRpc = defineRpc({
   name: "tower.resume.list",
   input: z.object({}),
-  output: z.object({ stops: z.array(stop), rules: z.array(projectRule) }),
+  output: z.object({ stops: z.array(stop), rules: z.array(projectRule), recent: z.array(recent) }),
 });
 const selection = identity.extend({
   enabled: z.boolean(),

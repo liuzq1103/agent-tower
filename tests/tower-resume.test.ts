@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createResumeService } from "../server/tower-resume";
-import { defaultResumePrompt, resumeProjectRpc, resumeSetRpc } from "../shared/tower-resume";
+import { defaultResumePrompt, continueSessionRpc, resumeListRpc, resumeProjectRpc, resumeSetRpc } from "../shared/tower-resume";
 import { DAY, quotaStop, resetTime } from "../server/quota-stop";
 import { activeRows } from "../shared/tower-calls";
 import { filterActivity, reviewItems } from "../shared/tower-review";
@@ -59,6 +59,148 @@ async function setup() {
     advance: (seconds = 7500) => { time += seconds * 1000; } };
 }
 
+describe("recent sessions", () => {
+  const closed = { status: "closed", persistence: { sessionId: "private-session" }, usageScopeKey: "private-scope" };
+  it("only lists recent persistent main sessions and never auto-plans a closed session", async () => {
+    const { agents, api, service, advance, send } = await setup();
+    await service.setProject(api, rule);
+    advance(20);
+    agents.splice(0);
+    for (const [index, change] of [{}, { updatedAt: new Date(epoch + 1000).toISOString() },
+      { parentAgentId: "other" }, { subagent: true }, { archivedAt: "now" }, { background: true },
+      { updatedAt: new Date(epoch - DAY * 7).toISOString() }, { persistence: null }, { activeTurn: {} },
+      { pendingPermissions: [{}] }, { waitingOn: 1 }, { workspaceId: "missing" }, { lastUserMessageAt: null },
+    ].entries()) agents.push(Object.assign({ ...base, ...closed, id: String(index) }, change) as DashboardAgent);
+    await service.tick(api);
+    const result = resumeListRpc.output.parse(await service.list(api));
+    expect(result.stops).toEqual([]);
+    expect(result.recent.map(item => item.agentId)).toEqual(["1", "0"]);
+    expect(JSON.stringify(result.recent)).not.toContain("private-");
+    expect(JSON.stringify(result.recent)).not.toContain(notice);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("keeps a reopened idle session visible but requires fresh confirmation", async () => {
+    const { agents, api, service, send } = await setup();
+    Object.assign(agents[0], closed);
+    const before = (await service.list(api)).recent[0];
+    agents[0].status = "idle";
+    const after = (await service.list(api)).recent[0];
+    expect(after).toMatchObject({ agentId: before.agentId, status: "idle", state: "available" });
+    expect(await service.continueSession(api, { ...before, prompt: "go" })).toEqual({ state: "stale" });
+    expect(await service.continueSession(api, { ...after, prompt: "go" })).toEqual({ state: "sent" });
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it("keeps quota stops out of the idle list and rechecks them before continuing", async () => {
+    const { agents, api, service, send, timeline, advance } = await setup();
+    Object.assign(agents[0], closed, { status: "idle", lastError: undefined });
+    const before = (await service.list(api)).recent[0];
+    timeline.mockResolvedValue({ entries: [{ timestamp: base.updatedAt,
+      item: { type: "assistant_message", text: agyNotice } }] });
+    expect(await service.continueSession(api, { ...before, prompt: "go" })).toEqual({ state: "stale" });
+    advance(70);
+    const result = await service.list(api);
+    expect(result.recent).toEqual([]);
+    expect(result.stops[0].agentId).toBe(before.agentId);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("deduplicates confirmed manual sends across reloads, including lost replies (%s)", async lost => {
+    const { root, agents, api, service, send, messages, clock } = await setup();
+    Object.assign(agents[0], closed);
+    const item = (await service.list(api)).recent[0];
+    expect(continueSessionRpc.input.safeParse({ ...item, prompt: "  " }).success).toBe(false);
+    const request = continueSessionRpc.input.parse({ ...item, prompt: " check progress " });
+    if (lost) send.mockRejectedValueOnce(new Error("disconnected"));
+    const state = lost ? "unconfirmed" : "sent";
+    expect(await Promise.all([service.continueSession(api, request), service.continueSession(api, request)]))
+      .toEqual([{ state }, { state: "stale" }]);
+    service.dispose();
+    const next = createResumeService(root, clock);
+    expect((await next.list(api)).recent[0].state).toBe(state);
+    expect(await next.continueSession(api, request)).toEqual({ state: "stale" });
+    agents[0].title = "renamed";
+    const renamed = (await next.list(api)).recent[0];
+    expect(renamed.state).toBe(state);
+    expect(await next.continueSession(api, { ...renamed, prompt: "repeat" })).toEqual({ state: "stale" });
+    expect(messages).toEqual(["check progress"]);
+    expect(send.mock.calls).toEqual([["one"]]);
+    expect(await readFile(join(root, "agent-tower/resumes.json"), "utf8")).not.toContain("check progress");
+  });
+
+  it.each([{ status: "running" }, { persistence: { sessionId: "different" } }, { pendingPermissions: [{}] },
+    { lastUserMessageAt: "changed" }, { model: "different" }, { workspaceId: "third" }, { archivedAt: "now" }])(
+    "rejects a stale confirmation after %j", async change => {
+      const { agents, api, service, send } = await setup();
+      Object.assign(agents[0], closed);
+      const item = (await service.list(api)).recent[0];
+      Object.assign(agents[0], change);
+      expect(await service.continueSession(api, { ...item, prompt: "go" })).toEqual({ state: "stale" });
+      expect(send).not.toHaveBeenCalled();
+    });
+
+  it("withdraws the attempt if a permission arrives at the final check", async () => {
+    const { agents, api, service, send } = await setup();
+    Object.assign(agents[0], closed);
+    const item = (await service.list(api)).recent[0];
+    const ref = api.agents.ref;
+    let count = 0;
+    api.agents.ref = ((id: string) => {
+      const handle = ref(id);
+      const refresh = handle.refresh;
+      handle.refresh = async () => {
+        if (++count === 2) agents[0].pendingPermissions = [{}];
+        return refresh();
+      };
+      return handle;
+    }) as typeof ref;
+    expect(await service.continueSession(api, { ...item, prompt: "check" })).toEqual({ state: "stale" });
+    expect(send).not.toHaveBeenCalled();
+    agents[0].pendingPermissions = [];
+    expect((await service.list(api)).recent[0].state).toBe("available");
+  });
+
+  it("blocks manual continuation while a reservation is pending and allows cancelling it", async () => {
+    const { agents, api, service, send, root } = await setup();
+    Object.assign(agents[0], { persistence: closed.persistence });
+    await service.set(api, { ...(await service.list(api)).stops[0], enabled: true });
+    Object.assign(agents[0], closed);
+    const item = (await service.list(api)).recent[0];
+    expect(item.state).toBe("scheduled");
+    expect(await service.continueSession(api, { ...item, prompt: "go" })).toEqual({ state: "stale" });
+    expect(await service.set(api, { ...item.reservation!, enabled: false })).toEqual({ changed: true });
+    expect((await service.list(api)).recent[0].state).toBe("available");
+    await mkdir(join(root, "usage-auto-resume"));
+    await writeFile(join(root, "usage-auto-resume/jobs.json"), JSON.stringify({ version: 1, jobs: [{ agentId: "one", state: "scheduled" }] }));
+    expect((await service.list(api)).recent[0].state).toBe("external");
+    expect(await service.continueSession(api, { ...item, prompt: "go" })).toEqual({ state: "stale" });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each(["rewind", "changed session", "missing persistence", "new activity", "permission", "new user", "skip"])(
+    "never resumes an invalidated closed reservation after %s", async reason => {
+      const { agents, api, service, advance, send, timeline } = await setup();
+      const agent = Object.assign(agents[0], { ...closed, status: "idle", lastError: undefined });
+      const entry = { timestamp: base.updatedAt, item: { type: "assistant_message", text: agyNotice } };
+      timeline.mockResolvedValue({ entries: [entry] });
+      const stop = (await service.list(api)).stops[0];
+      expect(await service.set(api, { ...stop, enabled: true })).toEqual({ changed: true });
+      agent.status = "closed";
+      if (reason === "rewind") timeline.mockResolvedValue({ entries: [] });
+      if (reason === "changed session") Object.assign(agent, { persistence: { sessionId: "other" } });
+      if (reason === "missing persistence") Reflect.deleteProperty(agent, "persistence");
+      if (reason === "new activity") agent.updatedAt = new Date(epoch + 1000).toISOString();
+      if (reason === "permission") Object.assign(agent, { attentionReason: "permission" });
+      if (reason === "new user") timeline.mockResolvedValue({ entries: [
+        { timestamp: new Date(epoch + 1000).toISOString(), item: { type: "user_message" } }, entry] });
+      if (reason === "skip") await service.set(api, { ...stop, revision: 1, enabled: false });
+      advance();
+      await service.tick(api);
+      expect(send).not.toHaveBeenCalled();
+    });
+});
+
 describe("project auto-resume", () => {
   it.each([10, 60])("keeps an overnight stop through runtime collection and a reload (delay %i)", async delayMinutes => {
     const { service, api, root, agents, advance, send, clock, timeline } = await setup();
@@ -79,8 +221,14 @@ describe("project auto-resume", () => {
     const next = createResumeService(root, clock);
     advance(3600);
     Reflect.deleteProperty(agent, "usageScopeKey");
+    if (delayMinutes === 60) agent.status = "closed";
     await next.tick(api);
-    expect((await next.list(api)).stops[0]).toMatchObject({ state: "scheduled", dueAt: stop.dueAt, token: stop.token });
+    const listed = await next.list(api);
+    if (delayMinutes === 60) {
+      expect(listed.recent[0]).toMatchObject({ state: "scheduled", reservation: { dueAt: stop.dueAt, token: stop.token } });
+    } else {
+      expect(listed.stops[0]).toMatchObject({ state: "scheduled", dueAt: stop.dueAt, token: stop.token });
+    }
     advance((stop.dueAt! - clock()) / 1000);
     await next.tick(api);
     expect(send).not.toHaveBeenCalled();

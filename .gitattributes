@@ -1,0 +1,2 @@
+# Match the embedded Scriptable templates on Windows checkouts.
+scriptable/*.js text eol=lf

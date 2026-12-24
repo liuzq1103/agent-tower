@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { link, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { createAutoAllow } from "../server/tower-auto-allow";
 import { defaultTowerSettings } from "../shared/tower-settings";
+import { codexProgress } from "./codex-mcp-fixture";
 
 let root: string;
 let file: string;
@@ -18,13 +19,14 @@ function fixture(patch: Record<string, unknown> = {}) {
   const request = { provider: "claude", id: "req", kind: "tool", name: "Read", input: { file_path: file },
     detail: { type: "read", filePath: file }, ...patch };
   const agent = { id: "a", workspaceId: "w", provider: request.provider, cwd: root };
-  const snapshot = { agent: { ...agent, activeTurn: { turnId: "t", startedAt: null }, createdAt: new Date().toISOString(),
+  const snapshot = { agent: { ...agent, persistence: { sessionId: "thread" },
+    activeTurn: { turnId: "t", startedAt: null }, createdAt: new Date().toISOString(),
     labels: {}, status: "running", pendingPermissions: [request] } };
   const refresh = vi.fn(async () => snapshot);
   const respondToPermission = vi.fn(async () => {});
   const workspace = { id: "w", projectId: "p", workspaceDirectory: root };
   const list = vi.fn(async () => ({ entries: [workspace], pageInfo: { nextCursor: null } }));
-  const policy = vi.fn(async () => ["p"]);
+  const policy = vi.fn(async (scope: "files" | "progress") => scope === "files" ? ["p"] : []);
   const service = createAutoAllow(policy);
   const paseo = { workspaces: { list }, agents: { ref: () => ({ refresh, respondToPermission }) } };
   const run = () => service.handle({ agent, request }, { paseo } as unknown as Parameters<typeof service.handle>[1]);
@@ -32,6 +34,44 @@ function fixture(patch: Record<string, unknown> = {}) {
 }
 
 describe("project auto-allow", () => {
+  it("keeps existing file permissions separate from new progress grants", async () => {
+    expect(defaultTowerSettings.autoAllowProgressProjects).toEqual([]);
+    const old = fixture({ ...codexProgress, detail: undefined });
+    await old.run();
+    expect(old.respondToPermission).not.toHaveBeenCalled();
+    const progressOnly = async (scope: "files" | "progress") => scope === "progress" ? ["p"] : [];
+    const fileRead = fixture();
+    fileRead.policy.mockImplementation(progressOnly);
+    await fileRead.run();
+    expect(fileRead.respondToPermission).not.toHaveBeenCalled();
+    const f = fixture({ ...codexProgress, detail: undefined });
+    f.policy.mockImplementation(progressOnly);
+    await Promise.all([f.run(), f.run()]);
+    expect(f.policy.mock.calls).toEqual([["progress"], ["progress"]]);
+    expect(f.respondToPermission.mock.calls).toEqual([[{
+      requestId: "req", response: { behavior: "allow", selectedActionId: "allow_once" },
+    }]]);
+  });
+  it.each([
+    { name: "paseo.progress_finish", mcp: { server: "paseo", tool: "progress_finish" } },
+    { mcp: { server: "other", tool: "progress_show" } },
+    { metadata: { ...codexProgress.metadata, threadId: "other" } },
+    { description: "Read progress in another workspace" },
+    { actions: codexProgress.actions.slice(0, 3) },
+    { input: { ...codexProgress.input, requestedSchema: { type: "object", properties: { answer: {} } } } },
+    { input: { ...codexProgress.input, url: "https://example.com" } },
+  ])("never auto-allows other tools, forms or mismatched sessions %j", async change => {
+    const f = fixture({ ...codexProgress, detail: undefined, ...change });
+    f.policy.mockResolvedValue(["p"]);
+    await f.run();
+    expect(f.respondToPermission).not.toHaveBeenCalled();
+  });
+  it("checks progress permission again immediately before responding", async () => {
+    const f = fixture({ ...codexProgress, detail: undefined });
+    f.policy.mockResolvedValueOnce(["p"]).mockResolvedValue([]);
+    await f.run();
+    expect(f.respondToPermission).not.toHaveBeenCalled();
+  });
   it("defaults off and never replays an old event when later enabled", async () => {
     expect(defaultTowerSettings.autoAllowProjects).toEqual([]);
     const f = fixture();

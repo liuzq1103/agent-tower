@@ -1,5 +1,7 @@
+import { z } from "zod";
 import { agentActivity, type DashboardAgent } from "./agent-tree";
 import { dashboardId } from "./subagents";
+import { paseoModel } from "./tower-calls";
 
 export type ActivityFilter = "all" | "working" | "awaiting" | "limited";
 export type Decision = "allow" | "deny";
@@ -9,7 +11,7 @@ export function filterActivity<Row extends Activity>(rows: Row[], project: strin
   const query = search.trim().toLowerCase();
   return rows.filter(({ agent, calls }) => {
     if (filter === "limited" ? !agent.quotaStop : filter !== "all" && agentActivity(agent) !== filter) return false;
-    return !query || [project, agent.title, agent.labels.role, agent.provider, agent.model,
+      return !query || [project, agent.title, agent.labels.role, agent.provider, agent.model, paseoModel(agent).model,
       ...calls.flatMap(call => [call.model, call.requestedModel])].some(value => value?.toLowerCase().includes(query));
   });
 }
@@ -28,7 +30,43 @@ const record = (value: unknown): Record<string, unknown> =>
 const text = (value: unknown) => typeof value === "string" ? value : "";
 const sensitive = /[\u202a-\u202e\u2066-\u2069]|\bbearer\s+\S+|\b(?:password|passwd|api[_-]?key|access[_-]?token|secret|authorization|token)["']?\s*[:=]|\bsk-[\w-]{10,}|-----BEGIN [\w ]*PRIVATE KEY-----/i;
 
+// Codex uses an empty MCP form for tool confirmation. A URL or a schema
+// requiring input must be handled by the session, not a binary decision.
+const codexConfirmation = z.object({
+  provider: z.literal("codex"), kind: z.literal("tool"), name: z.string(), detail: z.null().optional(),
+  mcp: z.object({ server: z.string().min(1), tool: z.string().min(1) }),
+  input: z.strictObject({
+    mode: z.literal("form"), url: z.null().optional(),
+    requestedSchema: z.strictObject({
+      type: z.literal("object"), properties: z.strictObject({}).optional(), required: z.array(z.string()).length(0).optional(),
+    }),
+  }),
+  metadata: z.object({ serverName: z.string().optional() }).optional(),
+  actions: z.array(z.object({
+    id: z.string(), behavior: z.enum(["allow", "deny"]), label: z.string(), intent: z.string().nullish(),
+  })),
+});
+
+function codexActions(request: Record<string, unknown>) {
+  const parsed = codexConfirmation.safeParse(request);
+  if (!parsed.success) return null;
+  const { mcp, name, actions, metadata } = parsed.data;
+  if (name !== `${mcp.server}.${mcp.tool}` || (metadata?.serverName && metadata.serverName !== mcp.server)) return null;
+  const ids = new Set<string>();
+  for (const { id, behavior, label, intent } of actions) {
+    if (ids.has(id)) return null;
+    ids.add(id);
+    if (id === "deny" && behavior === "deny" && intent === "dismiss" && label === "Deny") continue;
+    if (behavior !== "allow" || intent != null) return null;
+    if (id === "allow_once" && label === "Allow once") continue;
+    if (id === "mcp_persist_session" || id === "mcp_persist_always") continue;
+    return null;
+  }
+  return ids.has("allow_once") && ids.has("deny") ? { allow: "allow_once", deny: "deny" } : null;
+}
+
 function singleActions(request: Record<string, unknown>) {
+  if (request.provider === "codex" && request.mcp != null) return codexActions(request);
   if (request.actions == null) return {};
   if (!Array.isArray(request.actions)) return null;
   if (!request.actions.length) return {};
@@ -61,6 +99,21 @@ function requestDetails(request: Record<string, unknown>) {
   const command = text(commands[0]);
   if ((gravity && !command.trim()) || (commands.length > 1 && commands.some(value => value !== command))) return "";
   const cwd = text(detail.cwd) || text(input.cwd) || text(input.Cwd);
+  if (gravity && [detail.cwd, input.cwd, input.Cwd].some(value => value != null && value !== cwd)) return "";
+  // ACP mirrors the command in the shell detail. Keep the command in the
+  // collapsed preview and retain extra options once, below it, for full review.
+  if (gravity && detail.type === "shell" && detail.command === command && input.CommandLine === command) {
+    const options = Object.fromEntries(Object.entries(input).filter(([key]) =>
+      !["CommandLine", "command", "Cwd", "cwd"].includes(key)));
+    const extra = Object.fromEntries(Object.entries(detail).filter(([key]) =>
+      !["type", "command", "cwd"].includes(key)));
+    const metadata = {
+      ...(Object.keys(options).length ? { input: options } : {}),
+      ...(Object.keys(extra).length ? { detail: extra } : {}),
+    };
+    return [cwd && `cwd: ${cwd}`, command, Object.keys(metadata).length && JSON.stringify(metadata, null, 2)]
+      .filter(Boolean).join("\n");
+  }
   const fields = gravity ? ["CommandLine", "Cwd", "WaitMsBeforeAsync", "toolSummary", "SafeToAutoRun"] : ["command", "description", "cwd"];
   if (command && (!detail.type || detail.type === "shell")
     && Object.keys(input).every(key => fields.includes(key))
@@ -82,17 +135,18 @@ export function reviewItems(agent: DashboardAgent) {
     const input = record(request.input);
     const description = text(request.description) || text(input.description) || text(input.toolSummary);
     const details = requestDetails(request);
-    const actions = singleActions(request);
+    const actions = request.mcp != null && request.provider !== agent.provider ? null : singleActions(request);
+    const confirmation = request.provider === "codex" && request.mcp != null;
     const privateRequest = [name, title, description, details].some(value => sensitive.test(value));
     const actionable = request.kind === "tool" && Boolean(name.trim() && requestId.trim() && details.trim())
       && !/askuserquestion|request_user_input|exitplanmode|enterplanmode|elicitation/i.test(name)
       && actions !== null
       && requests.filter(other => other.id === requestId).length === 1
-      && details.length <= 12000 && !privateRequest;
+      && details.length <= 12000 && (!confirmation || description.length <= 12000) && !privateRequest;
     return {
       agent, requestId, name: privateRequest ? "" : [name, title !== name && !details.includes(title) && title].filter(Boolean).join(" · "),
-      description: privateRequest || details.includes(description) || description === title ? "" : description,
-      details: actionable ? details : "", actionable,
+      description: privateRequest || confirmation || details.includes(description) || description === title ? "" : description,
+      details: actionable ? (confirmation ? description || name : details) : "", actionable,
       actions, subagentId: text(record(request.metadata).subagentId) || text(request.subagentId),
       identity: JSON.stringify([agent.id, agent.workspaceId, agent.provider, agent.activeTurn?.turnId, request]),
     };

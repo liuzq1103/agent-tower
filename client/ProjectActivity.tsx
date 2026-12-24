@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { AccessibilityInfo, Animated, Easing, Platform, Pressable, Text, View } from "react-native";
 import { agentActivity, parentOf, type DashboardAgent } from "../shared/agent-tree";
-import { isInFlight, type TowerCall } from "../shared/tower-calls";
+import { activityFlow, isInFlight, paseoModel, type TowerCall } from "../shared/tower-calls";
 import { elapsedTurn } from "../shared/tower-review";
 import { clip, isPlaceholderTitle } from "../shared/tower";
 import { useTowerTranslation } from "./i18n";
@@ -68,7 +68,7 @@ function FlowLine({ active, returned = false, reverse = false, animate, colors, 
       <View style={{ position: "absolute", top: 5, ...(backward ? { left: 1 } : { right: 1 }),
         width: 6, height: 6, borderTopWidth: 1.5, borderRightWidth: 1.5, borderColor: tone,
         transform: [{ rotate: backward ? "-135deg" : "45deg" }] }} />
-      {animate && (active || returned) ? <Animated.View pointerEvents="none" style={{
+      {animate && (active || returned) ? <Animated.View testID="tower-flow-dot" pointerEvents="none" style={{
         position: "absolute", left: 0, top: 4, width: 8, height: 8, borderRadius: 4, backgroundColor: tone,
         transform: [{ translateX: travel }],
         opacity: distance.interpolate({ inputRange: [0, 0.12, 0.85, 1], outputRange: [0, 1, 1, 0] }),
@@ -115,6 +115,9 @@ function CallRow({ agent, call, colors, animate }: { agent: DashboardAgent; call
       </View>
       <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
         <Text style={{ color: tone, fontWeight: "600", fontSize: 12 }}>{t(state[call.state])}</Text>
+        {call.model ? <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>
+          {t(call.modelSource === "served" ? "tower.servedModel" : "tower.targetModel")}
+        </Text> : null}
         <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>
           {[estimate ?? measured, call.effort].filter(Boolean).join(" · ")}
         </Text>
@@ -169,27 +172,29 @@ export function AgentActivityRow({ agent, parent, shownCalls, colors, showGatewa
 }) {
   const { t } = useTowerTranslation();
   const [preview, setPreview] = useState(false);
+  const [details, setDetails] = useState(false);
+  const native = paseoModel(agent);
   const activity = agentActivity(agent);
   const elapsed = elapsedTurn(agent, now);
   const icon = providerIcon(agent.provider);
-  const gatewayActivity = showGateway && shownCalls.some(isInFlight);
-  const tone = activity === "awaiting" ? colors.statusWarning : gatewayActivity || activity === "working" ? colors.accent : colors.statusSuccess;
+  const flow = activityFlow(agent, showGateway ? shownCalls : []);
+  const tone = activity === "awaiting" ? colors.statusWarning : activity === "working" ? colors.accent : colors.statusSuccess;
   const routes = showGateway && shownCalls.length ? shownCalls.map((call) =>
     <CallRow key={call.id} agent={agent} call={call} colors={colors} animate={animate} />,
   ) : (
     <View style={{ gap: 6 }}>
       <View style={{ flexDirection: "row", gap: 7, alignItems: "center" }}>
         <Text style={{ color: colors.foregroundMuted, fontSize: 12, maxWidth: "36%" }} numberOfLines={2}>{providerName(agent.provider)}</Text>
-        <FlowLine seed={agent.id} active={activity === "working"} animate={animate} colors={colors} />
+        <FlowLine seed={agent.id} active={flow === "agent"} animate={animate} colors={colors} />
         <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: "600", flexShrink: 1, maxWidth: "47%" }} numberOfLines={2}>
-          {agent.model ?? t("tower.modelUnknown")}
+          {native.model ?? t("tower.modelUnknown")}
         </Text>
       </View>
       <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
         <Text style={{ color: tone, fontSize: 12, fontWeight: "600" }}>
           {agent.quotaStop ? t("tower.quotaPaused") : activity === "awaiting" ? t("tower.awaitingLabel") : activity === "working" ? t("tower.workingLabel") : t("tower.returned")}
         </Text>
-        {agent.model ? <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{t("tower.configuredRoute")}</Text> : null}
+        {native.model ? <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{t(native.source)}</Text> : null}
       </View>
     </View>
   );
@@ -213,10 +218,22 @@ export function AgentActivityRow({ agent, parent, shownCalls, colors, showGatewa
             </Text> : null}
           </View>
         </View>
-        <View style={{ flex: split ? 1.25 : undefined, minWidth: 0, gap: 9 }}>{routes}</View>
+        <View style={{ flex: split ? 1.25 : undefined, minWidth: 0, gap: 9 }}>
+          {showGateway && shownCalls.length > 0 && flow === "agent" ? (
+            <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
+              <Text style={{ color: colors.accent, fontWeight: "600", fontSize: 12 }}>{t("tower.workingLabel")}</Text>
+              <FlowLine seed={agent.id} active animate={animate} colors={colors} />
+              <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>Paseo</Text>
+            </View>
+          ) : null}
+          {routes}
+        </View>
       </View>
       {children}
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 16, alignItems: "center", minHeight: 26 }}>
+        <Pressable accessibilityRole="button" accessibilityState={{ expanded: details }} onPress={() => setDetails(value => !value)}>
+          <Text style={{ color: colors.foregroundMuted, fontSize: 12, paddingVertical: 4 }}>{t("tower.routeDetails")} {details ? "−" : "+"}</Text>
+        </Pressable>
         {!agent.subagent ? <Pressable accessibilityRole="button" accessibilityState={{ expanded: preview }} onPress={() => setPreview((value) => !value)}>
           <Text style={{ color: colors.foregroundMuted, fontSize: 12, paddingVertical: 4 }}>{t(preview ? "tower.hideReply" : "tower.showReply")}</Text>
         </Pressable> : null}
@@ -224,6 +241,18 @@ export function AgentActivityRow({ agent, parent, shownCalls, colors, showGatewa
           <Text style={{ color: colors.accent, fontSize: 12, paddingVertical: 4 }}>{t("tower.openSession")} ↗</Text>
         </Pressable> : null}
       </View>
+      {details ? <View style={{ gap: 5, padding: 10, backgroundColor: colors.surface1, borderRadius: 8 }}>
+        <Text selectable style={{ color: colors.foreground, fontSize: 12 }}>
+          {providerName(agent.provider)} · {t(agent.subagent ? "tower.childModel" : "tower.configuredRoute")} · {agent.model || t("tower.modelUnknown")}
+        </Text>
+        {native.source === "tower.runtimeModel" ? <Text selectable style={{ color: colors.foreground, fontSize: 12 }}>
+          {t(native.source)} · {native.model}
+        </Text> : null}
+        {showGateway ? shownCalls.map(call => <Text key={call.id} selectable style={{ color: colors.foreground, fontSize: 12 }}>
+          {["Magpie", call.requestedModel, call.model && t(call.modelSource === "served" ? "tower.servedModel" : "tower.targetModel") + " · " + call.model].filter(Boolean).join(" → ")}
+        </Text>) : null}
+        <Text style={{ color: colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>{t("tower.routeHint")}</Text>
+      </View> : null}
       {preview ? <ReplyPreview hostId={hostId} paseo={paseo} agent={agent} calls={shownCalls} colors={colors} /> : null}
     </View>
   );

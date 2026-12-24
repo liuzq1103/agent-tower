@@ -11,6 +11,8 @@ export interface DashboardAgent {
   workspaceId?: string | null;
   provider: string;
   model?: string | null;
+  runtimeInfo?: { model?: string | null; provider?: string | null; sessionId?: string | null } | null;
+  persistence?: { sessionId?: string | null } | null;
   title?: string | null;
   status: string;
   quotaStop?: QuotaStop;

@@ -1,7 +1,7 @@
 {
   "id": "agent-tower",
   "name": "AgentTower",
-  "description": "Review tool requests, approve or deny individual actions, and monitor active agents, model routes and quotas in Paseo.",
+  "description": "Review tool requests, monitor agents, model routes and quotas, and optionally show usage in an iPhone Scriptable widget.",
   "media": ["images/active.png"],
   "requirements": {
     "paseo": ">=0.13.0"

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { correlateTrace } from "../server/tower-calls";
 import type { DashboardAgent } from "../shared/agent-tree";
-import { activeRows, callsForAgent, orchestrationGroups, projectColumns } from "../shared/tower-calls";
+import { activeRows, activityFlow, callsForAgent, orchestrationGroups, paseoModel, projectColumns } from "../shared/tower-calls";
 
 const at = "2026-12-11T02:00:00Z";
 const now = Date.parse(at);
@@ -14,6 +14,27 @@ const route = (values: Record<string, unknown> = {}) => ({
 });
 
 describe("live gateway call correlation", () => {
+  it("keeps the agent moving between calls without treating a completed request as live", () => {
+    const running = { ...agent, status: "running", labels: {}, createdAt: at, provider: "claude" };
+    const [done] = correlateTrace({ routes: [route({ done: true, served: "actual", status: 200 })] }, [agent]);
+    const [live] = correlateTrace({ routes: [route()] }, [agent]);
+    expect(done.modelSource).toBe("served");
+    expect(live.modelSource).toBe("target");
+    expect(activityFlow(running, [])).toBe("agent");
+    expect(activityFlow(running, [done])).toBe("agent");
+    expect(activityFlow(running, [live, done])).toBe("gateway");
+    expect(activityFlow({ ...running, pendingPermissions: [{}] }, [])).toBe("static");
+    expect(activityFlow({ ...running, status: "idle" }, [done])).toBe("static");
+  });
+
+  it("uses the provider runtime without Magpie only for the matching session", () => {
+    const a = { ...agent, status: "running", labels: {}, createdAt: at, provider: "claude", model: "configured" };
+    const runtimeInfo = { provider: "claude", sessionId: agent.persistence.sessionId, model: "runtime" };
+    expect(paseoModel({ ...a, runtimeInfo })).toEqual({ model: "runtime", source: "tower.runtimeModel" });
+    expect(paseoModel({ ...a, runtimeInfo: { ...runtimeInfo, sessionId: "another" } }).model).toBe("configured");
+    expect(paseoModel({ ...a, runtimeInfo: { ...runtimeInfo, provider: "other" } }).model).toBe("configured");
+    expect(paseoModel(a).source).toBe("tower.configuredRoute");
+  });
   it("pairs only the last attempt with a unique short account and honors privacy", () => {
     const order = [{ id: "first", provider: "codex", who: "wrong@example.com" },
       { id: "second", provider: "claude", who: "team.2@example.org" }];
@@ -80,10 +101,16 @@ describe("live gateway call correlation", () => {
 it("lays out as many project columns as fit, capped at three", () => {
   expect(projectColumns(1, 1700)).toBe(1);
   expect(projectColumns(2, 1000)).toBe(2);
-  expect(projectColumns(3, 1100)).toBe(2);
+  expect(projectColumns(3, 1100)).toBe(3);
+  expect(projectColumns(3, 888)).toBe(3);
+  expect(projectColumns(3, 887.5)).toBe(2);
+  expect(projectColumns(2, 588)).toBe(2);
+  expect(projectColumns(3, 587)).toBe(1);
+  expect(projectColumns(0, 1120)).toBe(1);
+  expect(projectColumns(3, 0)).toBe(1);
   expect(projectColumns(3, 1600)).toBe(3);
   expect(projectColumns(9, 1600)).toBe(3);
-  expect(projectColumns(4, 700)).toBe(1);
+  expect(projectColumns(4, 700)).toBe(2);
 });
 
 it("keeps concurrent routes grouped under their real root even when it is idle", () => {

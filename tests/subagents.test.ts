@@ -120,7 +120,10 @@ describe("subagentAgents", () => {
 
   it("maps a running sub-agent to a dashboard agent of its parent", () => {
     const [mapped] = subagentAgents([sub()], [parent("a1", { model: "m", workspaceId: "wks_x", provider: "codex" })]);
-    expect(mapped).toMatchObject({ id: "subagent:a1:s1", parentAgentId: "a1", provider: "codex", model: "m", workspaceId: "wks_x", status: "running", archivedAt: null, labels: {}, createdAt: T0, subagent: true, subagentType: "general-purpose" });
+    expect(mapped).toMatchObject({ id: "subagent:a1:s1", parentAgentId: "a1", provider: "codex", model: null, workspaceId: "wks_x", status: "running", archivedAt: null, labels: {}, createdAt: T0, subagent: true, subagentType: "general-purpose" });
+    expect(subagentAgents([sub({ model: "child" })], [parent("a1")])[0].model).toBe("child");
+    expect(subagentsFromTimeline("a1", [entry({}, { model: "child" })])[0].model).toBe("child");
+    expect(Object.values(applySubagentUpdate({}, { kind: "upsert", subagent: sub({ model: "child" }) }))[0]?.model).toBe("child");
   });
 
   it("titles by description, then title, then id", () => {

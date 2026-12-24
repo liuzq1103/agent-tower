@@ -1,5 +1,5 @@
 import type { TowerSettings } from "./tower-settings";
-import type { TowerQuota } from "./tower-usage";
+import type { TowerQuota, TowerSubscriptions } from "./tower-usage";
 
 type Layout = TowerSettings["quotaLayout"];
 
@@ -58,4 +58,40 @@ export function saveQuotaLayout(previous: Layout, visible: Layout): Layout {
   let cursor = 0;
   const result = previous.map((entry) => keys.has(entry.key) ? next[cursor++]! : entry);
   return result.concat(next.slice(cursor));
+}
+
+export function dashboardCards(data: TowerSubscriptions, layout: Layout, externalLabel = "External") {
+  return arrangeQuotas([
+    ...data.native.quotas.filter(q => q.windows.length || q.balances.length || q.plan)
+      .map(quota => ({ quota, source: "Paseo" })),
+    ...data.magpie.quotas.map(quota => ({ quota, source: "Magpie" })),
+    ...data.external.quotas.map(quota => ({ quota, source: externalLabel })),
+  ], layout);
+}
+
+// The summary highlights near exhaustion even in a folded window. Old readings
+// and unlimited periods must not make a subscription look exhausted.
+export function lowestQuotaWindow(quota: TowerQuota, now: number, start = 0, period?: string) {
+  if (quota.status !== "available") return null;
+  let lowest: { label: string; remaining: number } | null = null;
+  for (let i = start; i < quota.windows.length; i++) {
+    const window = quota.windows[i];
+    if (period !== undefined && window.label !== period) continue;
+    if (window.unlimited || window.remainingPct === null || !Number.isFinite(window.remainingPct) ||
+        (window.resetsAt && Date.parse(window.resetsAt) <= now)) continue;
+    if (!lowest || window.remainingPct < lowest.remaining) {
+      lowest = { label: window.label, remaining: window.remainingPct };
+    }
+  }
+  return lowest;
+}
+
+// Pins use the same opaque account identity as the layout. Never substitute a
+// different account or window if the requested reading disappears.
+export function quotaSummary(cards: ReturnType<typeof dashboardCards>, now: number, pin?: TowerSettings["pinnedQuota"]) {
+  return cards.flatMap(({ key, name, quota }) => {
+    if (pin && pin.key !== key) return [];
+    const window = lowestQuotaWindow(quota, now, 0, pin?.window);
+    return window ? [{ key, name: name || quota.label, ...window }] : [];
+  }).sort((a, b) => a.remaining - b.remaining);
 }
