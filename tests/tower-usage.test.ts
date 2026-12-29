@@ -154,12 +154,12 @@ it("shows short account names from Paseo and Magpie and masks them on request", 
   expect(fetcher).not.toHaveBeenCalled();
   expect(nativeOnly.magpie.status).toBe("off");
   expect(nativeOnly.native.quotas[0]).toMatchObject({
-    label: "ChatGPT", accountName: "native-account", windows: [{ label: "5h", remainingPct: 75 }],
+    label: "Codex", accountName: "native-account", windows: [{ label: "5h", remainingPct: 75 }],
   });
 
   const result = await read(paseo, { ...defaultTowerSettings, magpieEnabled: true });
   expect(result.magpie.quotas).toMatchObject([{
-    label: "ChatGPT", accountName: "magpie-account", windows: [{ label: "7d", remainingPct: 63.5 }],
+    label: "Codex", accountName: "magpie-account", windows: [{ label: "7d", remainingPct: 63.5 }],
   }]);
   expect(JSON.stringify(result)).not.toContain("example.com");
   expect(towerSubscriptionsRpc.output.parse(result)).toEqual(result);

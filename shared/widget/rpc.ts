@@ -58,6 +58,7 @@ export const setSecretsRpc = defineRpc({
     extraQuotaToken: z.string().nullable().optional(),
     extraQuotaFeedId: z.string().max(32).optional(),
     removeExtraQuotaFeedId: z.string().max(32).optional(),
+    clearLegacyQuotaTokens: z.literal(true).optional(),
   }),
   output: z.object({
     ok: z.boolean(),

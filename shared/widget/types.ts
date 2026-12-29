@@ -22,6 +22,7 @@ export const QuotaWindowSchema = z.object({
   id: z.string(),
   label: z.string(),
   shortLabel: z.string().optional(),
+  valueLabel: z.string().optional(),
   remainingPercent: z.number().nullable(),
   usedPercent: z.number().nullable(),
   resetsAt: z.string().nullable(),
@@ -249,7 +250,7 @@ export type ExtraQuotaStatus = z.infer<typeof ExtraQuotaStatusSchema>;
 export const WidgetStatusPayloadSchema = z.object({
   followsDashboard: z.boolean().optional(),
   overview: OverviewPayloadSchema,
-  allSubscriptions: z.array(SubscriptionCardSchema),
+  allSubscriptions: z.array(SubscriptionCardSchema.extend({ parameterId: z.string().optional() })),
   shownIds: z.array(z.string()),
   direct: DirectStatusSchema,
   cloud: CloudStatusSchema,

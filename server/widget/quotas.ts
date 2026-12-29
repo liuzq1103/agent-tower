@@ -35,7 +35,7 @@ const ProviderUsageListSchema = z.object({
   providers: z.array(ProviderUsageRowSchema).default([]),
 });
 
-const UsageReportEntryCliSchema = z.object({
+export const UsageReportEntryCliSchema = z.object({
   id: z.string(),
   sourceId: z.string(),
   sourceLabel: z.string().default(""),
@@ -43,7 +43,7 @@ const UsageReportEntryCliSchema = z.object({
     .object({
       label: z.string().optional(),
     })
-    .optional(),
+    .nullish(),
   fetchedAt: z.string().optional(),
   successfulAt: z.string().optional(),
   report: z.object({

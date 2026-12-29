@@ -14,7 +14,8 @@ export default function contribute(client: PluginClientContext) {
     id: TOWER_SCREEN_ID,
     title: "AgentTower",
     Component: (props) => props.params.view === "iphone-widget"
-      ? <WidgetPanel key={props.host.id} {...props} onOpenDashboard={openSubscriptions} onBack={() => client.openScreen({ screenId: TOWER_SCREEN_ID })} />
+      ? <WidgetPanel key={props.host.id} {...props} onManageSources={() => client.openSettings(settingsId)}
+          onOpenDashboard={openSubscriptions} onBack={() => client.openScreen({ screenId: TOWER_SCREEN_ID })} />
       : <TowerScreen key={props.host.id} {...props} openSettings={() => client.openSettings(settingsId)}
           openWidget={() => client.openScreen({ screenId: TOWER_SCREEN_ID, params: { view: "iphone-widget" } })} />,
   });

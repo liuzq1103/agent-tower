@@ -1,4 +1,4 @@
-import { WidgetPanel } from "./widget/WidgetPanel";
+import { WidgetPanel, type WidgetPage } from "./widget/WidgetPanel";
 import type { PluginScreenProps, PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { useHosts, usePaseo, useRpc, useSettings } from "@getpaseo/plugin/client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -147,6 +147,34 @@ function SettingsForm({ settings, colors, hostId, saving, secretError, save }: {
         <Text style={label}>{t("tower.quotaSource")}</Text>
         <QuotaSourceOptions current={draft.quotaSource} change={(value) => change("quotaSource", value)} colors={colors} />
       </View>
+      <Pressable accessibilityRole="button" aria-expanded={advanced} onPress={() => setAdvanced((value) => !value)}>
+        <Text style={{ color: colors.accent, fontWeight: "700" }}>{t("tower.advanced")} {advanced ? "−" : "+"}</Text>
+      </Pressable>
+      {advanced ? <View style={{ gap: 13, borderTopWidth: 1, borderColor: colors.border, paddingTop: 12 }}>
+        <ToggleField colors={colors} label={t("tower.magpieRouteToggle")} value={draft.magpieEnabled}
+          onChange={(value) => change("magpieEnabled", value)} />
+        <Text style={hint}>{t("tower.magpieHelp")}</Text>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
+          {([
+            [t("tower.port"), port, setPort],
+            [t("tower.refreshSeconds"), refresh, setRefresh],
+            [t("tower.quotaRefreshSeconds"), quotaRefresh, setQuotaRefresh],
+          ] as const).map(([title, value, setValue]) => (
+            <View key={title} style={{ flexGrow: 1, flexBasis: 140, gap: 6 }}>
+              <Text style={label}>{title}</Text>
+              <TextInput accessibilityLabel={title} value={value} keyboardType="number-pad"
+                onChangeText={(text) => setValue(text.replace(/\D/g, ""))} maxLength={5} style={inputStyle} />
+            </View>
+          ))}
+        </View>
+        <View style={{ gap: 6 }}>
+          <Text style={label}>{t("tower.feedUrl")}</Text>
+          <TextInput accessibilityLabel={t("tower.feedUrl")} value={draft.externalQuotaFeed}
+            onChangeText={(value) => change("externalQuotaFeed", value)} autoCorrect={false} autoCapitalize="none"
+            keyboardType="url" placeholder="http://127.0.0.1:8792/quotas" placeholderTextColor={colors.foregroundMuted} style={inputStyle} />
+          <Text style={hint}>{t("tower.feedHelp")}</Text>
+        </View>
+      </View> : null}
       <RemoteHostOptions hostId={hostId} ignored={draft.ignoredHosts}
         change={(ignoredHosts) => change("ignoredHosts", ignoredHosts)} colors={colors} />
       <View style={{ gap: 4 }}>
@@ -188,34 +216,6 @@ function SettingsForm({ settings, colors, hostId, saving, secretError, save }: {
           </Text> : null}
         </> : null}
       </View>
-      <Pressable accessibilityRole="button" aria-expanded={advanced} onPress={() => setAdvanced((value) => !value)}>
-        <Text style={{ color: colors.accent, fontWeight: "700" }}>{t("tower.advanced")} {advanced ? "−" : "+"}</Text>
-      </Pressable>
-      {advanced ? <View style={{ gap: 13, borderTopWidth: 1, borderColor: colors.border, paddingTop: 12 }}>
-        <ToggleField colors={colors} label={t("tower.magpieRouteToggle")} value={draft.magpieEnabled}
-          onChange={(value) => change("magpieEnabled", value)} />
-        <Text style={hint}>{t("tower.magpieHelp")}</Text>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
-          {([
-            [t("tower.port"), port, setPort],
-            [t("tower.refreshSeconds"), refresh, setRefresh],
-            [t("tower.quotaRefreshSeconds"), quotaRefresh, setQuotaRefresh],
-          ] as const).map(([title, value, setValue]) => (
-            <View key={title} style={{ flexGrow: 1, flexBasis: 140, gap: 6 }}>
-              <Text style={label}>{title}</Text>
-              <TextInput accessibilityLabel={title} value={value} keyboardType="number-pad"
-                onChangeText={(text) => setValue(text.replace(/\D/g, ""))} maxLength={5} style={inputStyle} />
-            </View>
-          ))}
-        </View>
-        <View style={{ gap: 6 }}>
-          <Text style={label}>{t("tower.feedUrl")}</Text>
-          <TextInput accessibilityLabel={t("tower.feedUrl")} value={draft.externalQuotaFeed}
-            onChangeText={(value) => change("externalQuotaFeed", value)} autoCorrect={false} autoCapitalize="none"
-            keyboardType="url" placeholder="http://127.0.0.1:8792/quotas" placeholderTextColor={colors.foregroundMuted} style={inputStyle} />
-          <Text style={hint}>{t("tower.feedHelp")}</Text>
-        </View>
-      </View> : null}
       {!result.success || settings.saveError ? <Text accessibilityRole="alert" style={{ color: colors.statusWarning }}>
         {t(settings.saveError ? "tower.settingsError" : "tower.settingsValidation")}
       </Text> : null}
@@ -280,6 +280,7 @@ function SettingsTabs(props: SettingsProps & { settings: ReturnType<typeof useSe
   const { theme, host, settings } = props;
   const { t } = useTowerTranslation();
   const [tab, setTab] = useState<"general" | "widget">("general");
+  const widgetPage = useState<WidgetPage>("connect");
   const tabs = <OptionGroup values={["general", "widget"] as const} current={tab} change={setTab} colors={theme.colors}
     label={value => t(value === "general" ? "tower.general" : "tower.iphoneWidget")} />;
   return (
@@ -288,7 +289,9 @@ function SettingsTabs(props: SettingsProps & { settings: ReturnType<typeof useSe
       <View style={{ flex: 1, display: tab === "general" ? "flex" : "none" }}>
         <SettingsBody settings={settings} colors={theme.colors} hostId={host.id} />
       </View>
-      {tab === "widget" && <WidgetPanel tabs={tabs} onOpenDashboard={props.onOpenDashboard} theme={theme} host={host} layout={{ ...props.layout, compact: true }} />}
+      {tab === "widget" && <WidgetPanel tabs={tabs} pageState={widgetPage}
+        onManageSources={() => setTab("general")} onOpenDashboard={props.onOpenDashboard}
+        theme={theme} host={host} layout={{ ...props.layout, compact: true }} />}
     </View>
   );
 }

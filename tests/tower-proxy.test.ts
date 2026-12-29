@@ -30,7 +30,9 @@ describe("host AI proxy indicator", () => {
     const second = { ...first, service: "Anthropic", count: 2, delay: { ms: 445, at: now } };
     const direct = { node: "DIRECT", service: "Gemini", count: 1 };
     expect(proxySummary([first, second, direct], now)).toEqual({
-      connections: 6, nodes: 1, readings: [{ name: "A", ms: 445 }], blocked: false, slow: true,
+      connections: 6, nodes: 1, serviceCount: 3, blocked: false, slow: true,
+      readings: [{ name: "A", ms: 445, measuredAt: now, connections: 5,
+        services: [{ label: "ChatGPT", count: 3 }, { label: "Anthropic", count: 2 }] }],
     });
     expect(proxySummary([{ ...first, delay: { ms: 0, at: now } }], now).blocked).toBe(true);
     expect(proxySummary([{ ...direct, node: "REJECT" }], now).blocked).toBe(true);
@@ -46,11 +48,27 @@ describe("host AI proxy indicator", () => {
       const { readings, connections, blocked, slow } = proxySummary([
         ...pair, other, { ...route, node: null }, { ...route, node: "DIRECT" },
       ], now);
-      expect(readings).toEqual([{ name: "Tokyo", ms: 76 }, { name: "HK", ms: undefined }]);
+      expect(readings.map(({ name, ms, connections }) => ({ name, ms, connections }))).toEqual([
+        { name: "Tokyo", ms: 76, connections: 4 }, { name: "HK", ms: undefined, connections: 2 },
+      ]);
       expect(connections).toBe(10);
+      expect(readings.map(node => node.measuredAt)).toEqual([now, undefined]);
       expect(blocked).toBe(false);
       expect(slow).toBe(false);
     }
+  });
+
+  it("keeps the per-node client breakdown separate from distinct services and direct connections", () => {
+    const single = { node: "A", service: "ChatGPT", client: "Magpie" as const, count: 3 };
+    const summary = proxySummary([
+      single, { ...single, count: 2 }, { ...single, client: "Codex", count: 1 },
+      { ...single, node: "B", count: 4 }, { ...single, node: "DIRECT", service: "Gemini", count: 5 },
+    ], Date.now());
+    expect(summary).toMatchObject({ serviceCount: 2, connections: 15, nodes: 2 });
+    expect(summary.readings[0]).toMatchObject({ name: "A", connections: 6, services: [
+      { label: "Magpie · ChatGPT", count: 5 }, { label: "Codex · ChatGPT", count: 1 },
+    ] });
+    expect(summary.readings[1].connections).toBe(4);
   });
 
   it("saves, pins, replaces and clears a write-only secret without exposing it to peers", async () => {

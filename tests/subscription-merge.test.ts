@@ -13,6 +13,23 @@ const quota = (value: Partial<TowerQuota> = {}): TowerQuota => ({
 });
 
 describe("subscription quota deduplication", () => {
+  it("uses only healthy readings while retaining the native identity for a matched account", () => {
+    const bad = quota({ status: "error", issue: "signIn", windows: [window("7d", 1)],
+      balances: [{ label: "old", unit: "credits", remaining: 0 }] });
+    const good = quota({ windows: [window("5h", 63)], fetchedAt: "2026-12-11T01:00:00Z" });
+    for (const [native, gateway, source] of [[bad, good, "Magpie"], [good, bad, "Paseo"]] as const) {
+      const merged = mergeSubscriptionQuotas([{ ...native, layoutId: "same" }], [gateway], now).native[0]!;
+      expect(merged).toMatchObject({ layoutId: "same", status: "available", balances: [],
+        fetchedAt: good.fetchedAt, sources: [source], windows: [{ label: "5h", source, remainingPct: 63 }] });
+      expect(merged).not.toHaveProperty("issue");
+    }
+    const inactive = quota({ status: "unavailable", issue: "inactive" });
+    expect(mergeSubscriptionQuotas([bad], [inactive], now).native[0]).toMatchObject({
+      issue: "inactive", status: "unavailable", windows: [], balances: [],
+    });
+    expect(mergeSubscriptionQuotas([{ ...bad, account: null }], [good], now).magpie).toEqual([good]);
+  });
+
   it("merges staggered anonymous MiniMax readings only for a unique matching reset", () => {
     const native = quota({ provider: "minimax", label: "MiniMax", account: null, windows: [window("general · Interval", 61)] });
     const gateway = quota({ provider: "minimax-cn", label: "MiniMax", account: null, windows: [window("5h", 58)],

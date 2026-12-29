@@ -21,19 +21,21 @@ import {
   rotatePairingRpc,
   testConnectionRpc,
 } from "../../shared/widget/rpc";
-import { towerSettings } from "../../shared/tower-settings";
+import { subscriptionSettingsKey, subscriptionSources, towerSettings } from "../../shared/tower-settings";
 import { towerSubscriptionsRpc } from "../../shared/tower-usage";
 import { dashboardCards } from "../../shared/quota-layout";
 import { providerIcon } from "../../shared/provider-icons";
-import { visibleWidgetCards, setWidgetCardVisible, reorderWidgetCards, widgetSelectionKey } from "../../shared/widget/selection";
+import { phoneLayout, resolveWidgetPin, visibleWidgetCards, setWidgetCardVisible, reorderWidgetCards, widgetSelectionKey } from "../../shared/widget/selection";
 import { applyOrderIds, computeDragTargetIndex, type DragItemLayout } from "../../shared/widget/drag";
-import { followsDashboard, widgetSettings, type WidgetSettings } from "../../shared/widget/settings";
+import {
+  followsDashboard, needsWidgetCloudReview, resolveEffectiveExtraFeeds, widgetSettings, withWidgetLayout,
+  type WidgetSettings,
+} from "../../shared/widget/settings";
 import type {
   CloudProvider,
   ConnectionMode,
   LanguagePreference,
   RefreshStrategy,
-  SourcePreference,
   SubscriptionCard,
 } from "../../shared/widget/types";
 import { WidgetPreview } from "./WidgetPreview";
@@ -44,6 +46,7 @@ interface WidgetScreenProps extends PluginScreenProps {
   setPage: (page: "connect" | "display") => void;
   onOpenSettings?: () => void;
   onOpenDashboard?: () => void;
+  onManageSources?: () => void;
 }
 
 const MODE_OPTIONS: ReadonlyArray<{ value: ConnectionMode; labelKey: WidgetMessageKey }> = [
@@ -60,17 +63,6 @@ const REFRESH_OPTIONS: ReadonlyArray<{ value: RefreshStrategy; labelKey: WidgetM
   { value: "5m", labelKey: "config.m5" },
 ];
 
-const SOURCE_PREF_OPTIONS: ReadonlyArray<{
-  value: SourcePreference;
-  labelKey: WidgetMessageKey;
-  toastKey: WidgetMessageKey;
-}> = [
-  { value: "auto", labelKey: "cards.prefAuto", toastKey: "cards.prefToastAuto" },
-  { value: "paseo", labelKey: "cards.prefPaseo", toastKey: "cards.prefToastPaseo" },
-  { value: "extra-feed", labelKey: "cards.prefExtra", toastKey: "cards.prefToastExtra" },
-  { value: "both", labelKey: "cards.prefBoth", toastKey: "cards.prefToastBoth" },
-];
-
 function formatClock(iso: string | null | undefined): string {
   if (!iso) return "-";
   const ms = Date.parse(iso);
@@ -78,12 +70,16 @@ function formatClock(iso: string | null | undefined): string {
   return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
 }
 
-export function WidgetScreen({ theme, host, layout, page, setPage, onOpenSettings, onOpenDashboard }: WidgetScreenProps) {
+export function WidgetScreen({ theme, host, layout, page, setPage, onOpenSettings, onOpenDashboard, onManageSources }: WidgetScreenProps) {
   const toast = useToast();
   const queryClient = useQueryClient();
   const settings = useSettings(widgetSettings);
   const dashboard = useSettings(towerSettings);
   const readDashboard = useRpc(towerSubscriptionsRpc);
+  const sourceKey = dashboard.status === "ready" ? subscriptionSettingsKey(dashboard.values) : null;
+  const lastSourceKey = useRef(sourceKey);
+  const dashboardRef = useRef(dashboard);
+  dashboardRef.current = dashboard;
   const languagePref: LanguagePreference =
     settings.status === "ready" ? settings.values.language : "auto";
   const { t } = useWidgetI18n(languagePref);
@@ -97,6 +93,7 @@ export function WidgetScreen({ theme, host, layout, page, setPage, onOpenSetting
 
   const [panelWidth, setPanelWidth] = useState(0);
   const [pickingCard, setPickingCard] = useState(false);
+  const [showParameters, setShowParameters] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
   const [manualToken, setManualToken] = useState<string>("");
   const [testBanner, setTestBanner] = useState<{ ok: boolean; text: string } | null>(null);
@@ -112,6 +109,12 @@ export function WidgetScreen({ theme, host, layout, page, setPage, onOpenSetting
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragDy, setDragDy] = useState<number>(0);
   const [dragHoverIndex, setDragHoverIndex] = useState<number | null>(null);
+  useEffect(() => {
+    if (lastSourceKey.current === sourceKey) return;
+    lastSourceKey.current = sourceKey;
+    void queryClient.invalidateQueries({ queryKey: ["agent-tower", "widget-status", host.id] });
+  }, [host.id, queryClient, sourceKey]);
+
   const cardLayoutsRef = useRef<Record<string, DragItemLayout>>({});
   const respondersRef = useRef<Map<string, ReturnType<typeof PanResponder.create>>>(new Map());
   const dragStateRef = useRef<{
@@ -147,6 +150,7 @@ export function WidgetScreen({ theme, host, layout, page, setPage, onOpenSetting
   const queueSettingsPatch = (
     updater: (prev: WidgetSettings) => WidgetSettings,
     successText?: string,
+    cardIds?: string[],
   ): Promise<boolean> => {
     const waitRevisionAdvance = (prevRev: string): Promise<void> =>
       new Promise<void>((resolve) => {
@@ -162,6 +166,7 @@ export function WidgetScreen({ theme, host, layout, page, setPage, onOpenSetting
       });
 
     const task = async (): Promise<boolean> => {
+      if (cardIds?.length && !await ensureLayoutSeed(cardIds)) return false;
       let snap = settingsRef.current;
       if (snap.status !== "ready") {
         toast.error(t("status.settingsLoading"));
@@ -464,16 +469,6 @@ export function WidgetScreen({ theme, host, layout, page, setPage, onOpenSetting
           backgroundColor: theme.colors.accent,
           borderColor: theme.colors.accent,
         },
-        duplicateBar: {
-          flexDirection: "row",
-          justifyContent: "space-between",
-          alignItems: "center",
-          gap: 8,
-          flexWrap: "wrap",
-          paddingTop: 8,
-          borderTopWidth: 1,
-          borderTopColor: theme.colors.border,
-        },
         renameBar: {
           flexDirection: "row",
           flexWrap: "wrap",
@@ -635,18 +630,18 @@ export function WidgetScreen({ theme, host, layout, page, setPage, onOpenSetting
     webhookPullDraft ?? (readyValues?.webhookPullUrl || data?.cloud.webhookPullUrl || "");
   const widgetMode =
     readyValues?.widgetMode || data?.overview.display.widgetMode || "remaining";
-  const widgetCard = readyValues
-    ? (followsDashboard(readyValues) ? readyValues.dashboardWidgetCard : readyValues.widgetCard)
-    : data?.overview.display.widgetCard || "";
   const refreshStrategy: RefreshStrategy = readyValues?.refreshStrategy || "smart";
-  const subscriptionsChoice =
-    readyValues?.subscriptions || data?.overview.display.subscriptions || ["*"];
   const mirror = readyValues ? followsDashboard(readyValues) : true;
-  const followAll = subscriptionsChoice.includes("*");
-  const customNames = readyValues?.names || data?.overview.display.names || {};
-  const sourcePrefs = readyValues?.sourcePreference || {};
-
-  const awaitingLayout = data?.followsDashboard !== undefined && data.followsDashboard !== mirror;
+  const sources = dashboard.status === "ready" ? subscriptionSources(dashboard.values) : null;
+  const sourceLabels = sources && [
+    sources.paseo && "Paseo", sources.magpie && "Magpie", sources.external && t("nav.external"),
+  ].filter(Boolean);
+  const legacyFeeds = readyValues && resolveEffectiveExtraFeeds(readyValues).some(feed => !!feed.url.trim());
+  const reviewCloud = readyValues && needsWidgetCloudReview(readyValues);
+  // A settings change can arrive before the matching status response. A
+  // direct parameter pasted into a cloud widget would never select a card.
+  const awaitingLayout = (data?.followsDashboard !== undefined && data.followsDashboard !== mirror) ||
+    data?.allSubscriptions.some(card => Boolean(card.parameterId) !== (activeMode === "cloud"));
   const serverCards = awaitingLayout ? [] : data?.allSubscriptions || [];
   const waitingForCards = statusQuery.isLoading || awaitingLayout ||
     (data?.overview.sources.quotas.state === "unavailable" && !serverCards.length && statusQuery.isFetching);
@@ -663,19 +658,23 @@ export function WidgetScreen({ theme, host, layout, page, setPage, onOpenSetting
     () => applyOrderIds(serverCards, optimisticOrder),
     [serverCards, optimisticOrder],
   );
+  const phone = readyValues && !mirror ? phoneLayout(readyValues, allCards) : null;
+  const followAll = !phone?.subscriptions.length || phone.subscriptions.includes("*");
+  const customNames = phone?.names || {};
+  const widgetCard = phone?.widgetCard ?? readyValues?.dashboardWidgetCard ?? data?.overview.display.widgetCard ?? "";
   const displayedLabel = (card: SubscriptionCard): string => {
     if (mirror) return card.label;
     const custom = customNames[card.id]?.trim();
-    return custom || card.label;
+    return custom || card.vendor || card.label;
   };
 
-  const visibleCards = mirror || !readyValues ? serverCards : visibleWidgetCards(allCards, readyValues);
+  const visibleCards = phone ? visibleWidgetCards(allCards, phone) : serverCards;
   const visibleIds = new Set(visibleCards.map(card => card.id));
-  const selectedCard = visibleCards.find(card => card.id === widgetCard)
-    ?? visibleCards.find(card => card.provider === widgetCard);
+  const distinguishSources = new Set(allCards.map(card => card.sourceName)).size > 1;
+  const selectedCard = resolveWidgetPin(visibleCards, widgetCard);
   const smallCardLabel = selectedCard ? displayedLabel(selectedCard)
     : widgetCard && !waitingForCards ? t("nav.missingPin") : t("config.smallCardAuto");
-  const preview = selectedCard ?? visibleCards.find(card => card.usage?.today) ?? visibleCards[0];
+  const preview = widgetCard ? selectedCard : visibleCards.find(card => card.usage?.today) ?? visibleCards[0];
 
   async function switchMode(nextMode: ConnectionMode) {
     setTestBanner(null);
@@ -739,40 +738,58 @@ export function WidgetScreen({ theme, host, layout, page, setPage, onOpenSetting
     );
   }
 
-  async function selectSmallWidgetCard(cardId: string) {
-    // A first pin can precede the first layout edit. Persist the same salt the
-    // dashboard editor would save so the account ID survives a daemon restart.
-    if (mirror && cardId) {
-      if (dashboard.status !== "ready" || dashboard.saving) {
-        toast.error(t("status.settingsLoading"));
-        return;
-      }
-      if (!dashboard.values.quotaLayoutSeed) {
-        try {
-          const quotas = await readDashboard({});
-          const current = dashboardCards(quotas, dashboard.values.quotaLayout);
-          if (!quotas.layoutSeed || !current.some(({ key }) => cardId.endsWith("@" + key)) ||
-              !await dashboard.save({ ...dashboard.values, quotaLayoutSeed: quotas.layoutSeed }, dashboard.revision)) {
-            toast.error(t("status.saveRetryFailed"));
-            return;
-          }
-        } catch {
-          toast.error(t("status.saveRetryFailed"));
-          return;
-        }
-      }
+  // The first phone edit can precede any dashboard customization. Persist the
+  // same seed using a revision-checked write before storing an account ID.
+  async function ensureLayoutSeed(ids: string[]) {
+    const current = dashboardRef.current;
+    if (current.status !== "ready" || current.saving) {
+      toast.error(t("status.settingsLoading"));
+      return false;
     }
+    if (current.values.quotaLayoutSeed) return true;
+    try {
+      const quotas = await readDashboard({});
+      const cards = dashboardCards(quotas, current.values.quotaLayout);
+      if (quotas.layoutSeed && ids.every(id => cards.some(({ key }) => id.endsWith("@" + key))) &&
+          await current.save({ ...current.values, quotaLayoutSeed: quotas.layoutSeed }, current.revision)) return true;
+    } catch {
+      // Do not commit selections against a different host revision or seed.
+    }
+    toast.error(t("status.saveRetryFailed"));
+    return false;
+  }
+
+  async function copyParameterId(card: SubscriptionCard & { parameterId?: string }, mode?: "used" | "remaining") {
+    if (!await ensureLayoutSeed([card.id])) return;
+    const id = (card.parameterId ?? card.id) + (mode ? "|" + mode : "");
+    try {
+      await copyText(id);
+      toast.show(t("cards.paramIdCopied", { id }), { variant: "success" });
+    } catch {
+      toast.error(t("pairing.toastCopyFail"));
+    }
+  }
+
+  function saveLayout(
+    update: (prev: WidgetSettings) => WidgetSettings, message: string,
+    ids = allCards.map(card => card.id),
+  ) {
+    return queueSettingsPatch(prev => update(followsDashboard(prev) ? prev : phoneLayout(prev, allCards)), message, ids);
+  }
+
+  async function selectSmallWidgetCard(cardId: string) {
     const picked = allCards.find((c) => c.id === cardId);
     const name = picked ? displayedLabel(picked) : cardId;
-    await queueSettingsPatch(
+    await saveLayout(
       (prev) => followsDashboard(prev) ? { ...prev, dashboardWidgetCard: cardId } : { ...prev, widgetCard: cardId },
       cardId ? t("config.toastSmallPicked", { name }) : t("config.toastSmallAuto"),
+      cardId ? [cardId] : [],
     );
   }
 
   async function toggleFollowAll() {
     if (!allCards.length) return;
-    await queueSettingsPatch(
+    await saveLayout(
       prev => ({
         ...prev,
         subscriptions: followAll ? visibleWidgetCards(allCards, prev).map(widgetSelectionKey) : ["*"],
@@ -787,7 +804,7 @@ export function WidgetScreen({ theme, host, layout, page, setPage, onOpenSetting
       toast.error(t("cards.toastNeedOne"));
       return;
     }
-    await queueSettingsPatch(
+    await saveLayout(
       prev => setWidgetCardVisible(prev, allCards, card, !shown),
       t(shown ? "cards.toastHidden" : "cards.toastShown", { name: displayedLabel(card) }),
     );
@@ -803,7 +820,7 @@ export function WidgetScreen({ theme, host, layout, page, setPage, onOpenSetting
     const nextOrder = reordered.map((c) => c.id);
     setOptimisticOrder(nextOrder);
 
-    const ok = await queueSettingsPatch(prev => reorderWidgetCards(prev, nextOrder), t("cards.toastReordered"));
+    const ok = await saveLayout(prev => reorderWidgetCards(prev, nextOrder), t("cards.toastReordered"));
     if (!ok) {
       setOptimisticOrder(null);
     }
@@ -826,7 +843,7 @@ export function WidgetScreen({ theme, host, layout, page, setPage, onOpenSetting
       return;
     }
 
-    const ok = await queueSettingsPatch(
+    const ok = await saveLayout(
       (prev) => {
         const nextNames = { ...prev.names };
         if (trimmed) nextNames[card.id] = trimmed;
@@ -840,15 +857,6 @@ export function WidgetScreen({ theme, host, layout, page, setPage, onOpenSetting
     if (ok) {
       setEditingNameId(null);
     }
-  }
-
-  async function changeSourcePreference(dupKey: string, pref: SourcePreference, toastText: string) {
-    await queueSettingsPatch((prev) => {
-      const nextPref = { ...prev.sourcePreference };
-      if (pref === "auto") delete nextPref[dupKey];
-      else nextPref[dupKey] = pref;
-      return { ...prev, sourcePreference: nextPref };
-    }, t("cards.toastPrefChanged", { pref: toastText }));
   }
 
   dragStateRef.current.cards = allCards;
@@ -919,6 +927,10 @@ export function WidgetScreen({ theme, host, layout, page, setPage, onOpenSetting
     return existing;
   };
 
+  const wideControls = panelWidth >= 740;
+  const displayControl = wideControls
+    ? { flex: 1, minWidth: 0, gap: 6, alignItems: "flex-start" as const }
+    : styles.controlRow;
   const statusReady =
     activeMode === "cloud" ? Boolean(data?.cloud.configured) : Boolean(data?.direct.running);
   const statusColor = statusReady ? theme.colors.statusSuccess : theme.colors.statusWarning;
@@ -945,7 +957,7 @@ export function WidgetScreen({ theme, host, layout, page, setPage, onOpenSetting
               onPress={() => setPage(id)}
               style={[styles.segmentedItem, { minHeight: 38, flexShrink: 1 }, page === id && { backgroundColor: theme.colors.surface0 }]}>
               <Text style={{ fontSize: 13, fontWeight: "600", color: page === id ? theme.colors.foreground : theme.colors.foregroundMuted }}>
-                {t(id === "connect" ? "nav.connect" : "nav.display")}
+                {t(id === "display" ? "nav.display" : panelWidth > 0 && panelWidth < 360 ? "nav.pairShort" : "nav.connect")}
               </Text>
             </Pressable>
           ))}
@@ -989,9 +1001,38 @@ export function WidgetScreen({ theme, host, layout, page, setPage, onOpenSetting
         </View>
       )}
 
+      {reviewCloud && (
+        <View style={[styles.calloutWarn, { maxWidth: 840, gap: 8 }]}>
+          <Text style={{ color: theme.colors.statusWarning, lineHeight: 19 }}>{t("nav.cloudReview")}</Text>
+          <Pressable accessibilityRole="button" disabled={settings.saving || (page === "display" && !visibleCards.length)}
+            onPress={() => page === "connect" ? setPage("display")
+              : void queueSettingsPatch(prev => ({ ...prev, customCloudConfirmed: true }))}>
+            <Text style={{ color: theme.colors.accent, fontWeight: "600" }}>
+              {t(page === "connect" ? "nav.reviewCards" : "nav.confirmCloud")}
+            </Text>
+          </Pressable>
+        </View>
+      )}
+
       {page === "display" ? (
-        <View style={{ gap: 16, width: "100%", maxWidth: 840 }}>
-          <View style={{ gap: 8 }}>
+        <View style={{ gap: 14, width: "100%", maxWidth: 840 }}>
+          <View style={{ gap: 6 }}>
+            <View style={[styles.sectionHeader, { borderBottomWidth: 1, borderColor: theme.colors.border, paddingBottom: 6 }]}>
+              <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8, flexShrink: 1 }}>
+                {panelWidth >= 360 && <Text style={styles.controlLabel}>{t("nav.quotaSources")}</Text>}
+                <Text style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "600", flexShrink: 1 }}>
+                  {sourceLabels ? sourceLabels.join(" · ") || t("nav.noSource") : "…"}
+                </Text>
+              </View>
+              {onManageSources && (
+                <Pressable accessibilityRole="button" onPress={onManageSources}
+                  style={{ flexDirection: "row", alignItems: "center", gap: 4, minHeight: 36 }}>
+                  <Text style={{ color: theme.colors.accent, fontWeight: "600", fontSize: 13 }}>{t("nav.manageSources")}</Text>
+                  <Icon name="ChevronRight" size={14} color={theme.colors.accent} />
+                </Pressable>
+              )}
+            </View>
+            {legacyFeeds && <Text style={styles.muted}>{t("nav.legacyHint")}</Text>}
             <View style={styles.sectionHeader}>
               <View style={styles.segmentedWrap}>
                 {[true, false].map(follow => (
@@ -1002,7 +1043,7 @@ export function WidgetScreen({ theme, host, layout, page, setPage, onOpenSetting
                       setShowPreview(false);
                       setPickingCard(false);
                       setEditingNameId(null);
-                      void queueSettingsPatch(prev => ({ ...prev, followDashboard: follow }));
+                      void queueSettingsPatch(prev => withWidgetLayout(prev, follow));
                     }}
                     style={[styles.segmentedItem, mirror === follow && styles.segmentedItemActive]}>
                     <Text style={{ fontSize: 13, fontWeight: "600", color: mirror === follow ? theme.colors.accentForeground : theme.colors.foreground }}>
@@ -1020,84 +1061,86 @@ export function WidgetScreen({ theme, host, layout, page, setPage, onOpenSetting
             <Text style={styles.muted}>{t(mirror ? "nav.mirrorHint" : "nav.separateHint")}</Text>
           </View>
           <View style={styles.surfaceCard}>
-            <View style={styles.controlRow}>
-              <Text style={styles.controlLabel}>{t("config.directionLabel")}</Text>
-              <View style={styles.segmentedWrap}>
-                {(
-                  [
-                    { value: "remaining", label: t("config.remaining") },
-                    { value: "used", label: t("config.used") },
-                  ] as const
-                ).map((opt) => {
-                  const active = widgetMode === opt.value;
-                  return (
-                    <Pressable
-                      key={opt.value}
-                      accessibilityRole="button"
-                      style={[styles.segmentedItem, active && styles.segmentedItemActive]}
-                      onPress={() => void changeWidgetDirection(opt.value)}
-                    >
-                      <Text
-                        style={{
-                          color: active ? theme.colors.accentForeground : theme.colors.foreground,
-                          fontSize: 12,
-                          fontWeight: active ? "600" : "500",
-                        }}
+            <View style={{ flexDirection: wideControls ? "row" : "column", gap: wideControls ? 20 : 12 }}>
+              <View style={displayControl}>
+                <Text style={styles.controlLabel}>{t("config.directionLabel")}</Text>
+                <View style={styles.segmentedWrap}>
+                  {(
+                    [
+                      { value: "remaining", label: t("config.remaining") },
+                      { value: "used", label: t("config.used") },
+                    ] as const
+                  ).map((opt) => {
+                    const active = widgetMode === opt.value;
+                    return (
+                      <Pressable
+                        key={opt.value}
+                        accessibilityRole="button"
+                        style={[styles.segmentedItem, active && styles.segmentedItemActive]}
+                        onPress={() => void changeWidgetDirection(opt.value)}
                       >
-                        {opt.label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
+                        <Text
+                          style={{
+                            color: active ? theme.colors.accentForeground : theme.colors.foreground,
+                            fontSize: 12,
+                            fontWeight: active ? "600" : "500",
+                          }}
+                        >
+                          {opt.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
               </View>
-            </View>
 
-            <View style={styles.controlRow}>
-              <Text style={styles.controlLabel}>{t("config.refreshLabel")}</Text>
-              <View style={styles.segmentedWrap}>
-                {REFRESH_OPTIONS.map((opt) => {
-                  const active = refreshStrategy === opt.value;
-                  return (
-                    <Pressable
-                      key={opt.value}
-                      accessibilityRole="button"
-                      style={[styles.segmentedItem, active && styles.segmentedItemActive]}
-                      onPress={() => void changeRefreshStrategy(opt.value)}
-                    >
-                      <Text
-                        style={{
-                          color: active ? theme.colors.accentForeground : theme.colors.foreground,
-                          fontSize: 12,
-                          fontWeight: active ? "600" : "500",
-                        }}
+              <View style={displayControl}>
+                <Text style={styles.controlLabel}>{t("config.refreshLabel")}</Text>
+                <View style={styles.segmentedWrap}>
+                  {REFRESH_OPTIONS.map((opt) => {
+                    const active = refreshStrategy === opt.value;
+                    return (
+                      <Pressable
+                        key={opt.value}
+                        accessibilityRole="button"
+                        style={[styles.segmentedItem, active && styles.segmentedItemActive]}
+                        onPress={() => void changeRefreshStrategy(opt.value)}
                       >
-                        {t(opt.labelKey)}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
+                        <Text
+                          style={{
+                            color: active ? theme.colors.accentForeground : theme.colors.foreground,
+                            fontSize: 12,
+                            fontWeight: active ? "600" : "500",
+                          }}
+                        >
+                          {t(opt.labelKey)}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
               </View>
-            </View>
 
-            <View style={styles.controlRow}>
-              <Text style={styles.controlLabel}>{t("config.smallCardLabel")}</Text>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 8, maxWidth: "100%" }}>
-                <Pressable accessibilityRole="button" aria-expanded={pickingCard}
-                  accessibilityLabel={t("config.smallCardLabel") + " · " + smallCardLabel}
-                  onPress={() => setPickingCard(value => !value)}
-                  disabled={!visibleCards.length && !widgetCard}
-                  style={[styles.toolbarAction, { flexShrink: 1, backgroundColor: theme.colors.surface2 }]}>
-                  <Text numberOfLines={1} style={[styles.btnSecondaryText, { flexShrink: 1 }]}>
-                    {smallCardLabel}
-                  </Text>
-                  <Icon name={pickingCard ? "ChevronUp" : "ChevronDown"} size={14} color={theme.colors.foregroundMuted} />
-                </Pressable>
-                {preview && <Pressable accessibilityRole="button" aria-expanded={showPreview}
-                  onPress={() => setShowPreview(value => !value)} style={styles.toolbarAction}>
-                  <Text style={{ fontSize: 13, fontWeight: "600", color: theme.colors.accent }}>
-                    {t(showPreview ? "cards.hidePreview" : "cards.preview")}
-                  </Text>
-                </Pressable>}
+              <View style={displayControl}>
+                <Text style={styles.controlLabel}>{t("config.smallCardLabel")}</Text>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 8, maxWidth: "100%" }}>
+                  <Pressable accessibilityRole="button" aria-expanded={pickingCard}
+                    accessibilityLabel={t("config.smallCardLabel") + " · " + smallCardLabel}
+                    onPress={() => setPickingCard(value => !value)}
+                    disabled={!visibleCards.length && !widgetCard}
+                    style={[styles.toolbarAction, { flexShrink: 1, backgroundColor: theme.colors.surface2 }]}>
+                    <Text numberOfLines={1} style={[styles.btnSecondaryText, { flexShrink: 1 }]}>
+                      {smallCardLabel}
+                    </Text>
+                    <Icon name={pickingCard ? "ChevronUp" : "ChevronDown"} size={14} color={theme.colors.foregroundMuted} />
+                  </Pressable>
+                  {preview && <Pressable accessibilityRole="button" aria-expanded={showPreview}
+                    onPress={() => setShowPreview(value => !value)} style={styles.toolbarAction}>
+                    <Text style={{ fontSize: 13, fontWeight: "600", color: theme.colors.accent }}>
+                      {t(showPreview ? "cards.hidePreview" : "cards.preview")}
+                    </Text>
+                  </Pressable>}
+                </View>
               </View>
             </View>
             {pickingCard && (
@@ -1119,6 +1162,38 @@ export function WidgetScreen({ theme, host, layout, page, setPage, onOpenSetting
             {preview && showPreview &&
               <WidgetPreview t={t} colors={theme.colors} card={{ ...preview, label: displayedLabel(preview),
                 stale: preview.stale || statusQuery.isError || data?.overview.sources.quotas.state === "stale" }} used={widgetMode === "used"} />}
+            <Pressable accessibilityRole="button" aria-expanded={showParameters}
+              onPress={() => setShowParameters(value => !value)}
+              style={[styles.actionsRow, { minHeight: 40 }]}>
+              <Icon name={showParameters ? "ChevronUp" : "ChevronDown"} size={15} color={theme.colors.accent} />
+              <Text style={{ color: theme.colors.accent, fontSize: 13, flexShrink: 1, fontWeight: "600" }}>{t("cards.multiSmall")}</Text>
+            </Pressable>
+            {showParameters && <View style={{ gap: 10 }}>
+              <Text style={styles.muted}>{t("cards.multiGuide")}</Text>
+              {visibleCards.map(card => (
+                <View key={card.id} style={{ borderTopWidth: 1, borderTopColor: theme.colors.border, paddingTop: 10, gap: 5 }}>
+                  <Text style={styles.btnSecondaryText}>{[displayedLabel(card), card.plan, card.sourceName].filter(Boolean).join(" · ")}</Text>
+                  {dashboard.status === "ready" && dashboard.values.quotaLayoutSeed &&
+                    <Text selectable style={styles.muted}>{card.parameterId ?? card.id}</Text>}
+                  <View style={styles.actionsRow}>
+                    <Pressable accessibilityRole="button" accessibilityLabel={t("cards.copyId") + " · " + displayedLabel(card)}
+                      style={styles.btnSecondary} onPress={() => void copyParameterId(card)}>
+                      <Icon name="Copy" size={14} color={theme.colors.accent} />
+                      <Text style={styles.btnSecondaryText}>{t("cards.copyId")}</Text>
+                    </Pressable>
+                    {card.windows.some(w => w.remainingPercent !== null) && (["remaining", "used"] as const).map(mode => (
+                      <Pressable key={mode} accessibilityRole="button"
+                        accessibilityLabel={t(mode === "remaining" ? "cards.copyRemaining" : "cards.copyUsed") + " · " + displayedLabel(card)}
+                        onPress={() => void copyParameterId(card, mode)} style={styles.toolbarAction}>
+                        <Text style={{ color: theme.colors.accent, fontSize: 12 }}>{t(mode === "remaining" ? "cards.copyRemaining" : "cards.copyUsed")}</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                </View>
+              ))}
+              {!waitingForCards && visibleCards.length < 2 && <Text style={[styles.muted, { color: theme.colors.statusWarning }]}>{t("cards.needTwo")}</Text>}
+              <Text style={styles.muted}>{t("cards.parameterNote")}</Text>
+            </View>}
           </View>
           {waitingForCards ? <Text style={styles.muted}>{t("cards.loading")}</Text> : !mirror && <>
           <View style={{ gap: 4 }}>
@@ -1139,14 +1214,6 @@ export function WidgetScreen({ theme, host, layout, page, setPage, onOpenSetting
             </View>
           </View>
 
-          {data?.extraQuota.extraFeedError ? (
-            <View style={styles.calloutWarn}>
-              <Text style={{ color: theme.colors.statusWarning, fontSize: 12 }}>
-                {t("cards.extraFeedErrorBanner", { error: data.extraQuota.extraFeedError })}
-              </Text>
-            </View>
-          ) : null}
-
           {allCards.length ? (
             <View style={styles.cardsList}>
               {allCards.map((card, idx) => {
@@ -1166,14 +1233,6 @@ export function WidgetScreen({ theme, host, layout, page, setPage, onOpenSetting
                     siblingShift = shiftUnit;
                   }
                 }
-
-                const hasDuplicateChoice = Boolean(
-                  card.availableOrigins && card.availableOrigins.length > 1 && card.duplicateKey,
-                );
-                const currentPref: SourcePreference =
-                  (card.duplicateKey && sourcePrefs[card.duplicateKey]) ||
-                  sourcePrefs[card.provider] ||
-                  "auto";
 
                 const icon = providerIcon(card.provider);
                 return (
@@ -1209,9 +1268,9 @@ export function WidgetScreen({ theme, host, layout, page, setPage, onOpenSetting
                         <View style={{ flex: 1, gap: 2, minWidth: 0 }}>
                           <Text numberOfLines={1} style={{ color: shown ? theme.colors.foreground : theme.colors.foregroundMuted,
                             fontSize: 14, fontWeight: "500" }}>{titleText}</Text>
-                          {card.origin === "extra-feed" && (
+                          {distinguishSources && card.sourceName && (
                             <Text numberOfLines={1} style={styles.muted}>
-                              {card.sourceName ? t("cards.originExtraNamed", { source: card.sourceName }) : t("cards.originExtra")}
+                              {card.sourceName === "External" ? t("nav.external") : card.sourceName}
                             </Text>
                           )}
                         </View>
@@ -1235,9 +1294,7 @@ export function WidgetScreen({ theme, host, layout, page, setPage, onOpenSetting
                     </View>
                     {isEditingName && (
                       <Pressable accessibilityRole="button" style={{ alignSelf: "flex-start", minHeight: 36, justifyContent: "center" }}
-                        onPress={() => void copyText(card.id)
-                          .then(() => toast.show(t("cards.paramIdCopied", { id: card.id }), { variant: "success" }))
-                          .catch(() => toast.error(t("pairing.toastCopyFail")))}>
+                        onPress={() => void copyParameterId(card)}>
                         <Text style={{ fontSize: 12, color: theme.colors.accent }}>{t("cards.copyId")}</Text>
                       </Pressable>
                     )}
@@ -1251,43 +1308,6 @@ export function WidgetScreen({ theme, host, layout, page, setPage, onOpenSetting
                       </Text>
                     ) : null}
 
-                    {hasDuplicateChoice && card.duplicateKey ? (
-                      <View style={styles.duplicateBar}>
-                        <Text style={styles.muted}>{t("cards.dupSourceLabel")}</Text>
-                        <View style={styles.segmentedWrap}>
-                          {SOURCE_PREF_OPTIONS.map((opt) => {
-                            const active = currentPref === opt.value;
-                            return (
-                              <Pressable
-                                key={opt.value}
-                                accessibilityRole="button"
-                                style={[styles.segmentedItem, active && styles.segmentedItemActive]}
-                                onPress={() =>
-                                  void changeSourcePreference(
-                                    card.duplicateKey!,
-                                    opt.value,
-                                    t(opt.toastKey),
-                                  )
-                                }
-                              >
-                                <Text
-                                  style={{
-                                    color: active
-                                      ? theme.colors.accentForeground
-                                      : theme.colors.foreground,
-                                    fontSize: 12,
-                                    fontWeight: active ? "600" : "500",
-                                  }}
-                                >
-                                  {t(opt.labelKey)}
-                                </Text>
-                              </Pressable>
-                            );
-                          })}
-                        </View>
-                      </View>
-                    ) : null}
-
                     {isEditingName ? (
                       <View style={styles.renameBar}>
                         <TextInput
@@ -1295,7 +1315,7 @@ export function WidgetScreen({ theme, host, layout, page, setPage, onOpenSetting
                           value={editingNameText}
                           maxLength={32}
                           autoFocus
-                          placeholder={t("cards.renamePlaceholder", { defaultName: card.label })}
+                          placeholder={t("cards.renamePlaceholder", { defaultName: card.vendor || card.label })}
                           placeholderTextColor={theme.colors.foregroundMuted}
                           returnKeyType="done"
                           onChangeText={setEditingNameText}
@@ -1478,22 +1498,23 @@ export function WidgetScreen({ theme, host, layout, page, setPage, onOpenSetting
                 <View style={styles.controlRow}>
                   <Pressable
                     accessibilityRole="button"
-                    style={[styles.pill, cloudEnabled && styles.pillActive]}
+                    style={[styles.pill, cloudEnabled && !reviewCloud && styles.pillActive]}
                     onPress={() =>
                       void queueSettingsPatch(
-                        (prev) => ({ ...prev, followDashboard: followsDashboard(prev), cloudEnabled: !prev.cloudEnabled }),
+                        (prev) => ({ ...prev, followDashboard: followsDashboard(prev), cloudEnabled: !prev.cloudEnabled,
+                          customCloudConfirmed: !prev.cloudEnabled }),
                         !cloudEnabled ? t("pairing.toastCloudOn") : t("pairing.toastCloudOff"),
                       )
                     }
                   >
                     <Text
                       style={{
-                        color: cloudEnabled ? theme.colors.accentForeground : theme.colors.foreground,
+                        color: cloudEnabled && !reviewCloud ? theme.colors.accentForeground : theme.colors.foreground,
                         fontSize: 12,
                         fontWeight: "600",
                       }}
                     >
-                      {cloudEnabled ? t("pairing.cloudEnabled") : t("pairing.cloudPaused")}
+                      {reviewCloud ? t("nav.stopCloud") : cloudEnabled ? t("pairing.cloudEnabled") : t("pairing.cloudPaused")}
                     </Text>
                   </Pressable>
 

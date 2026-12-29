@@ -1319,12 +1319,46 @@ function useAgentsRefresh(hostId: string, paseo: PaseoApi) {
   }, [paseo, client, hostId]);
 }
 
+/** Returns true only when sub-agent state visible on the dashboard changed (ignoring pure heartbeat timestamps). */
+export function hasVisibleSubagentChange(
+  previous: Record<string, ProviderSubagent | null>,
+  next: Record<string, ProviderSubagent | null>,
+): boolean {
+  if (previous === next) return false;
+  const keys = new Set([...Object.keys(previous), ...Object.keys(next)]);
+  for (const key of keys) {
+    const a = previous[key];
+    const b = next[key];
+    if (a === b) continue;
+    if (!a || !b) return true;
+    if (
+      a.id !== b.id ||
+      a.parentAgentId !== b.parentAgentId ||
+      a.parentSubagentId !== b.parentSubagentId ||
+      a.title !== b.title ||
+      a.description !== b.description ||
+      a.model !== b.model ||
+      a.status !== b.status
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Keeps sub-agents in stable creation order so periodic timeline refreshes never shuffle rows. */
+export function sortSubagentAgents(agents: readonly DashboardAgent[]): DashboardAgent[] {
+  return [...agents].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+}
+
 export function useHostActivity(hostId: string, paseo: PaseoApi, includeProviders = false) {
   const client = useQueryClient();
   const [live, setLive] = useState<Record<string, ProviderSubagent | null>>({});
+  const latestLiveRef = useRef<Record<string, ProviderSubagent | null>>({});
+  const committedLiveRef = useRef<Record<string, ProviderSubagent | null>>({});
   useEffect(() => {
     const timers = new Set<ReturnType<typeof setTimeout>>();
-    const coalesce = (fn: () => void) => {
+    const coalesce = (fn: () => void, delayMs = 1000) => {
       let timer: ReturnType<typeof setTimeout> | null = null;
       return () => {
         if (timer !== null) return;
@@ -1332,7 +1366,7 @@ export function useHostActivity(hostId: string, paseo: PaseoApi, includeProvider
           timers.delete(timer!);
           timer = null;
           fn();
-        }, 1000);
+        }, delayMs);
         timers.add(timer);
       };
     };
@@ -1345,6 +1379,11 @@ export function useHostActivity(hostId: string, paseo: PaseoApi, includeProvider
       invalidate("workspaces");
       invalidate("projects");
     });
+    const flushSubagents = coalesce(() => {
+      if (!hasVisibleSubagentChange(committedLiveRef.current, latestLiveRef.current)) return;
+      committedLiveRef.current = latestLiveRef.current;
+      setLive(latestLiveRef.current);
+    }, 600);
     const off = [
       paseo.workspaces.subscribe(refreshWorkspaces),
       paseo.projects.subscribe(refreshWorkspaces),
@@ -1354,8 +1393,12 @@ export function useHostActivity(hostId: string, paseo: PaseoApi, includeProvider
     events.subscribe({
       snapshot() {},
       update(message) {
-        if (message.type === "agent.provider_subagents.update")
-          setLive((current) => applySubagentUpdate(current, message.payload));
+        if (message.type !== "agent.provider_subagents.update") return;
+        const next = applySubagentUpdate(latestLiveRef.current, message.payload);
+        if (next === latestLiveRef.current) return;
+        latestLiveRef.current = next;
+        // Compare the batch once, even when dozens of children send heartbeats.
+        flushSubagents();
       },
     });
     let active = true;
@@ -1411,7 +1454,7 @@ export function useHostActivity(hostId: string, paseo: PaseoApi, includeProvider
   });
   const dashboardAgents = useMemo(() => [
     ...parentAgents,
-    ...subagentAgents(mergeSubagents(subagents.data ?? [], live), parentAgents),
+    ...sortSubagentAgents(subagentAgents(mergeSubagents(subagents.data ?? [], live), parentAgents)),
   ], [parentAgents, subagents.data, live]);
   const workspaces = useQuery({
     queryKey: ["dashboard", "workspaces", hostId],

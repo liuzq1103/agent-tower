@@ -1,4 +1,4 @@
-import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
+import type { PluginServerContext } from "@getpaseo/plugin/server";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -21,7 +21,8 @@ import type { WidgetStatusPayload } from "../../shared/widget/types";
 import { CloudSnapshotPusher, buildCloudStatus } from "./cloudPush";
 import {
   UsageCollector,
-  displayFromSettings,
+  cloudCardId,
+  sanitizeForDevice,
   orderAllCards,
   type CollectorDeps,
   type LiveProviderActivity,
@@ -63,7 +64,9 @@ export function registerWidget(server: PluginServerContext, tower?: TowerIntegra
   const tokenCacheFile = path.join(dataDir, "token-cache.json");
 
   let activeSettings: WidgetSettings = WidgetSettingsSchema.parse({});
-  let daemonApi: PaseoServerApi | null = null;
+  // Request-scoped APIs expire as soon as their handler returns. Background
+  // snapshots use the plugin service, or the local usage cache on older hosts.
+  const daemonApi = (server as PluginServerContext & { paseo?: PaseoServerApi }).paseo ?? null;
   const activeTurns = new Map<string, { family: string; model: string | null; startedAt: number }>();
   let state: PluginPersistedState | null = null;
   let tailnet: TailscaleDetection = {
@@ -198,7 +201,7 @@ export function registerWidget(server: PluginServerContext, tower?: TowerIntegra
     getTailnet: () => tailnet,
     ensureOverview: async () => {
       assertRunning();
-      return collector.ensureFresh();
+      return sanitizeForDevice(await collector.ensureFresh());
     },
   });
 
@@ -213,16 +216,6 @@ export function registerWidget(server: PluginServerContext, tower?: TowerIntegra
     },
     getOverview: () => collector.projectOverview(),
   });
-
-  const capturePaseo = (paseo: PaseoServerApi | null | undefined) => {
-    if (paseo && !daemonApi && running) {
-      daemonApi = paseo;
-      if (tower && followsDashboard(activeSettings)) {
-        collector.invalidateCards();
-        void collector.refresh(false);
-      }
-    }
-  };
 
   let running = false;
   let tailnetTimer: ReturnType<typeof setInterval> | undefined;
@@ -246,7 +239,6 @@ export function registerWidget(server: PluginServerContext, tower?: TowerIntegra
     collector.stop();
     cloudPusher.stop();
     activeTurns.clear();
-    daemonApi = null;
     await httpController.stop();
   };
 
@@ -273,20 +265,18 @@ export function registerWidget(server: PluginServerContext, tower?: TowerIntegra
       void collector.refresh(false);
       return;
     }
-    const linked = followsDashboard(values);
-    const changedFeeds = !linked && (prev.extraQuotaUrl !== values.extraQuotaUrl ||
+    const changedFeeds = !tower?.readDashboard && (prev.extraQuotaUrl !== values.extraQuotaUrl ||
       JSON.stringify(prev.extraQuotaFeeds) !== JSON.stringify(values.extraQuotaFeeds));
-    const changedSource = followsDashboard(prev) !== linked || changedFeeds;
     // Clear old cards before a listener or push timer can observe the new settings.
-    if (changedSource) collector.invalidateCards();
+    if (changedFeeds) collector.invalidateCards();
     collector.reschedule();
     cloudPusher.reschedule();
     await httpController.syncBinding();
-    if (changedSource) {
+    if (changedFeeds) {
       void collector.refresh(false);
       return;
     }
-    if (!linked && JSON.stringify(prev.sourcePreference) !== JSON.stringify(values.sourcePreference)) {
+    if (!tower?.readDashboard && JSON.stringify(prev.sourcePreference) !== JSON.stringify(values.sourcePreference)) {
       collector.remerge();
     }
     if (activeSettings.cloudEnabled) {
@@ -313,21 +303,19 @@ export function registerWidget(server: PluginServerContext, tower?: TowerIntegra
   );
 
   const unsubscribeTower = tower?.subscribe(() => {
-    if (!running || disposed || !followsDashboard(activeSettings)) return;
+    if (!running || disposed) return;
     collector.invalidateCards();
     void collector.refresh(false);
   });
 
   type AgentEvent = { agent: { id: string; provider: string } };
-  const onStart = (payload: AgentEvent, ctx: PluginHandlerContext) => {
+  const onStart = (payload: AgentEvent) => {
     if (!running) return;
-    capturePaseo(ctx.paseo);
     const family = normalizeProviderFamily(payload.agent.provider || "custom").family;
     activeTurns.set(payload.agent.id, { family, model: null, startedAt: Date.now() });
   };
-  const onEnd = (payload: AgentEvent, ctx: PluginHandlerContext) => {
+  const onEnd = (payload: AgentEvent) => {
     if (!running) return;
-    capturePaseo(ctx.paseo);
     activeTurns.delete(payload.agent.id);
   };
   const modern = server as PluginServerContext & {
@@ -423,12 +411,13 @@ export function registerWidget(server: PluginServerContext, tower?: TowerIntegra
     const overview = collector.projectOverview();
     const allOrdered = orderAllCards(
       collector.allSubscriptions(),
-      displayFromSettings(activeSettings),
+      overview.display,
     );
     return {
       overview,
       followsDashboard: followsDashboard(activeSettings),
-      allSubscriptions: allOrdered,
+      allSubscriptions: activeSettings.connectionMode === "cloud"
+        ? allOrdered.map(card => ({ ...card, parameterId: cloudCardId(card) })) : allOrdered,
       shownIds: overview.subscriptions.map((card) => card.id),
       direct,
       cloud,
@@ -441,34 +430,30 @@ export function registerWidget(server: PluginServerContext, tower?: TowerIntegra
     };
   };
 
-  const withPaseo = async <T>(
-    ctx: PluginHandlerContext,
-    fn: () => Promise<T>,
-  ): Promise<T> => {
+  const whileRunning = async <T>(fn: () => Promise<T>): Promise<T> => {
     await transition;
     assertRunning();
-    capturePaseo(ctx.paseo);
     return fn();
   };
 
-  server.handle(getStatusRpc, (_input, ctx) =>
-    withPaseo(ctx, async () => {
+  server.handle(getStatusRpc, () =>
+    whileRunning(async () => {
       await collector.ensureFresh();
       return buildStatusPayload();
     }),
   );
 
   server.handle(refreshDataRpc, ({ forceQuotas }, ctx) =>
-    withPaseo(ctx, async () => {
+    whileRunning(async () => {
       await enqueue(refreshTailnet);
       assertRunning();
-      await collector.refresh(Boolean(forceQuotas));
+      await collector.refresh(Boolean(forceQuotas), ctx.paseo);
       return buildStatusPayload();
     }),
   );
 
-  server.handle(rotatePairingRpc, (_input, ctx) =>
-    withPaseo(ctx, async () => {
+  server.handle(rotatePairingRpc, () =>
+    whileRunning(async () => {
       const current = getStateSync();
       rotatePairing(current);
       httpController.resetPairingBudget();
@@ -477,8 +462,8 @@ export function registerWidget(server: PluginServerContext, tower?: TowerIntegra
     }),
   );
 
-  server.handle(deviceActionRpc, (input, ctx) =>
-    withPaseo(ctx, async () => {
+  server.handle(deviceActionRpc, (input) =>
+    whileRunning(async () => {
       const current = getStateSync();
       if (input.action === "create") {
         const token = newToken();
@@ -502,8 +487,8 @@ export function registerWidget(server: PluginServerContext, tower?: TowerIntegra
     }),
   );
 
-  server.handle(setSecretsRpc, (input, ctx) =>
-    withPaseo(ctx, async () => {
+  server.handle(setSecretsRpc, (input) =>
+    whileRunning(async () => {
       const current = getStateSync();
       if (input.githubToken !== undefined) {
         if (input.githubToken === null || !input.githubToken.trim()) delete current.secrets.githubToken;
@@ -522,6 +507,10 @@ export function registerWidget(server: PluginServerContext, tower?: TowerIntegra
         } else {
           current.secrets.webhookPullToken = input.webhookPullToken.trim();
         }
+      }
+      if (input.clearLegacyQuotaTokens) {
+        delete current.secrets.extraQuotaToken;
+        delete current.secrets.extraQuotaTokens;
       }
       if (input.extraQuotaToken !== undefined) {
         if (input.extraQuotaFeedId) {
@@ -558,15 +547,18 @@ export function registerWidget(server: PluginServerContext, tower?: TowerIntegra
   );
 
   server.handle(testConnectionRpc, ({ target, feedId }, ctx) =>
-    withPaseo(ctx, async () => {
+    whileRunning(async () => {
       if (target === "cloud-push") {
-        await collector.refresh(false);
+        await collector.refresh(false, ctx.paseo);
         return cloudPusher.push(true);
       }
       if (target === "cloud-pull") {
         return cloudPusher.testPull();
       }
       if (target === "extra-quota") {
+        if (tower?.readDashboard) {
+          return { ok: false, latencyMs: 0, detail: "Manage quota sources in AgentTower settings." };
+        }
         const startedAt = Date.now();
         const current = getStateSync();
         const feeds = resolveEffectiveExtraFeeds(activeSettings);
@@ -583,7 +575,7 @@ export function registerWidget(server: PluginServerContext, tower?: TowerIntegra
             }
             const token = resolveFeedToken(current.secrets, feed.id, feeds.length === 1);
             const cards = await fetchExternalQuotaFeed(feed.url, token);
-            await collector.refresh(false);
+            await collector.refresh(false, ctx.paseo);
             const labels = cards.map((c) => c.label).join(", ");
             const prefix = feed.name.trim() ? `${feed.name.trim()}: ` : "";
             return {
@@ -610,7 +602,7 @@ export function registerWidget(server: PluginServerContext, tower?: TowerIntegra
               return fetchExternalQuotaFeed(feed.url, token);
             }),
           );
-          await collector.refresh(false);
+          await collector.refresh(false, ctx.paseo);
           const all = fetched.flat();
           const labels = all.map((c) => c.label).join(", ");
           return {
@@ -668,8 +660,8 @@ export function registerWidget(server: PluginServerContext, tower?: TowerIntegra
     }),
   );
 
-  server.handle(getScriptRpc, ({ kind, embedConfig }, ctx) =>
-    withPaseo(ctx, async () => {
+  server.handle(getScriptRpc, ({ kind, embedConfig }) =>
+    whileRunning(async () => {
       const current = getStateSync();
       const direct = httpController.status();
       if (kind === "setup") {
@@ -741,5 +733,5 @@ export function registerWidget(server: PluginServerContext, tower?: TowerIntegra
     for (const unhook of unhooks) unhook();
     await enqueue(stop);
   };
-  return Object.assign(dispose, { capturePaseo });
+  return dispose;
 }

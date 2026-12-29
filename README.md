@@ -6,9 +6,15 @@ AgentTower is a standalone Paseo plugin for reviewing tool requests and monitori
 
 ## Use
 
-Open **AgentTower** in the Paseo sidebar or Command Center. The top row summarizes today’s local tokens, the lowest remaining subscription quota and optional AI connections. Select a metric to open its details. Select it again to close it, or choose a different metric to switch panels.
+Open **AgentTower** in the Paseo sidebar or Command Center. The top row summarizes today’s local tokens, a pinned subscription or the lowest remaining quota, and optional AI connections. Each section adapts to its available width. Select a metric to open its details. Select it again to close it, or choose a different metric to switch panels.
 
-Active projects appear just below the summary with their diagrams expanded. The grid uses the width left after the sidebar and page margins. Two cards fit at 588 px and three at 888 px. A narrower panel uses one column. Active work is grouped under the Paseo agent that started the branch, including when that agent is idle.
+- **Today’s tokens** adds request count, cache hit rate and a seven-day total with a small trend chart as space allows. Wide panels also show today's input and output.
+- **Quota** shows a bar and local reset time for the selected window. A second percentage, when available, comes from the same subscription, preferably from the same model group.
+- **Connections** shows active services and up to two nodes with recent latency samples. A single node can also show its sample time. With more nodes, the summary shows the node count and range of recent successful samples.
+
+Active projects appear just below the summary with their diagrams expanded. Filters count project cards matching the selected host and search. A project with several working sessions counts once under **Working**. If another session needs attention, the same project also appears under **Awaiting**. The counts inside each card refer to its sessions.
+
+The grid uses the width left after the sidebar and page margins. Two cards fit at 588 px and three at 888 px. A narrower panel uses one column. Active work is grouped under the Paseo agent that started the branch, including when that agent is idle.
 
 On narrow screens, tap the search icon to find a session. Open the quota summary and swipe horizontally to browse subscription cards. **Project tools** groups recovery settings, recent sessions and read approvals. The Magpie switch is also available under Advanced settings.
 
@@ -16,7 +22,9 @@ On narrow screens, tap the search icon to find a session. Open the quota summary
 
 Each project card shows its host when several hosts are configured. Opening sessions, previewing replies and reviewing tools use the card's host. The approval visibility setting for this screen applies to all cards. Subscription quotas, Magpie calls, quota stops and resume settings apply only to the host running this screen.
 
-**Needs review** appears inside each task or subtask with pending requests. For provider-managed subtasks, AgentTower uses an explicit subagent ID to match a running child. Unmatched requests stay with the owning session. Long requests start with a four-line preview. **Allow once** and **Deny** are available directly from the preview and apply to the entire request. Choose **Review full request** to inspect all details. This includes Better Paseo Antigravity commands with recognized single-use actions.
+**Needs review** lists requests above the active projects. New requests join at the bottom. When a request ends, its space is held briefly so the next button stays in place. The list also holds positions while the pointer is over it or a touch is in progress. **Allow once** and **Deny** apply to the full request, including details beyond the four-line preview.
+
+Choose **Review full request** in the queue or on a task. The dialog stays on that request as projects or subagents change. Scroll through the details with the actions fixed at the bottom. If the request changes or ends, the dialog disables the decision and offers to open the session. Provider-managed subtasks use an explicit subagent ID to match a running child. Unmatched requests stay with the owning session.
 
 AgentTower refreshes the owning session and checks that the same turn, request and options are pending before sending a decision. It never applies suggested permission rules. Use **Open session** for questions, plans, ambiguous choices, missing or oversized details, sensitive requests or uncertain delivery.
 
@@ -76,7 +84,7 @@ A moving dot indicates a working agent, including between calls. With live gatew
 
 Enable **Show AI proxy nodes** in AgentTower settings and save the Mihomo / FlClash External Controller port (default 9090). No browser extension or Magpie installation is required. This starts disabled. While the local dashboard is visible, the server reads `/connections` every five seconds and caches the `/proxies` catalog for 30 seconds. For missing subscription nodes it also checks `/providers/proxies`. These are GET requests to `127.0.0.1` with redirects disabled.
 
-The **Connections** summary counts matching connections and shows up to two distinct node names and their recent latencies inline. With three or more nodes, select the summary for the full list. Services using the same node share a single entry. Select the summary to see all nodes, services, measurement times and test controls. The panel groups connections by endpoint, recognized client and node. Known browsers are excluded. For `chatgpt.com`, only connections attributed to Codex or Magpie are included. If process identification is unavailable these connections are hidden. Magpie can serve multiple clients, and a Codex process may be running as an app server. Connection counts cannot identify a particular session, terminal or model request. Other API endpoints can include connections from other applications. An empty panel does not imply direct routing. Process paths and raw connection records stay on the host.
+The **Connections** total counts all matching connections. Services using the same node share one row in the summary. Select the summary to see all nodes, services, measurement times and test controls. The panel groups connections by endpoint, recognized client and node. Known browsers are excluded. For `chatgpt.com`, only connections attributed to Codex or Magpie are included. If process identification is unavailable these connections are hidden. Magpie can serve multiple clients, and a Codex process may be running as an app server. Connection counts cannot identify a particular session, terminal or model request. Other API endpoints can include connections from other applications. An empty panel does not imply direct routing. Process paths and raw connection records stay on the host.
 
 The displayed latency comes from the most recent Mihomo health check. Samples older than 15 minutes are marked old. **Test** asks Mihomo to probe `https://www.gstatic.com/generate_204` through a single currently observed node with a five-second timeout. This measures network latency to the test endpoint. Model response times can differ. No probes run automatically. Direct, blocked and unknown routes have no test button.
 
@@ -104,7 +112,13 @@ Windows are sorted from shortest to longest within each model group, including *
 - **Paseo + Magpie separately** shows both sets of cards for comparison.
 - **External only** reads the URL set under Advanced settings.
 
-Choose **Edit cards** beside Subscription quota, enter display names, move cards with the arrows and select **Save**. Clear a name to use its default. **Restore defaults** resets the visible cards before saving. Cards initially show up to two windows. Use **Show all** to inspect additional windows and **Show less** to collapse them. Indistinguishable anonymous subscriptions from the same provider and source follow their reporting order.
+Choose **Edit cards** beside Subscription quota to rename, reorder or hide individual cards. Uncheck the accounts to hide and select **Save**. Recheck them here to restore them, even if you hid every card. Hidden cards leave the summary and both iPhone layouts on refresh. Hiding the dashboard pin clears it. A missing phone pin waits for that exact account. The host keeps polling the source, and the underlying accounts and sign-ins are unchanged.
+
+**Codex** is the default label for both Codex and ChatGPT subscriptions. The label does not combine different accounts. A custom name takes precedence. A sign-in failure means the source needs a new login. A failed lookup or missing reading leaves subscription status unknown. Only explicit expiry, cancellation or revocation marks a Magpie subscription inactive. A reported 0% still counts as a valid reading.
+
+**DeepSeek API** displays the prepaid balance and currency reported by Magpie, including zero. For example, a reading of `¥12.50` stays a monetary amount in both percentage modes. Pin the card to see the amount in the summary. Balance cards do not participate in the lowest-percentage calculation. Use **Automatic merge** with Magpie enabled, **Magpie only**, or **Paseo + Magpie separately**. The plugin reads the existing local gateway without asking for an API key.
+
+Clear a name to use its default. **Restore defaults** resets the cards in the editor before saving. Cards initially show up to two windows. Select **Show all** on any card to reveal every window across all subscriptions, including cards off screen. **Collapse all** restores the two-window preview. Indistinguishable anonymous subscriptions from the same provider and source follow their reporting order.
 
 AgentTower settings are saved per Paseo host. Card preferences use opaque identifiers and a random salt. Custom names remain visible when account names are hidden. Set the interface to follow Paseo, use English or use Simplified Chinese. The animation follows system reduced-motion preferences and can also be disabled in AgentTower. Advanced settings control the Magpie loopback port, live-route refresh interval and external quota URL.
 
@@ -112,28 +126,47 @@ AgentTower settings are saved per Paseo host. Card preferences use opaque identi
 
 Select **iPhone** in the dashboard header, open **Settings → Plugins → AgentTower → iPhone widget**, or search for the widget in the Command Center. The service starts off. **Pairing and devices** manages connections, Scriptable installation and device access. **Display** controls the layout. Choose **Preview** beside the small widget selector to see its current values.
 
-New setups use **Follow dashboard**. Select **Edit on dashboard** to open the quota panel and change the source, order or custom labels. The phone receives those labels and omits account names. Avoid using personal information in custom labels. Choose **Custom layout** for separate card selection, order, labels or private feeds. Check the cards to include, drag or use the arrows to reorder, and select the pencil to rename a card or copy its parameter ID. These rows show configuration only. If every selected card is offline, the widget waits for one to return. You can select another card at any time. Switching between modes preserves the independent layout. Existing built-in configurations with custom cards, feeds or scheduled cloud sync retain their independent settings.
+**Manage sources** opens **General → Subscription quota source**. Both phone layouts use the same Paseo, Magpie and external JSON settings as the dashboard. Set the Magpie port and external address once under **General → Advanced settings**. Inactive entries and cards without a usable reading are omitted.
 
-If you already run **iPhone Token Widget**, disable that plugin before enabling the built-in service. Both use port 8792 by default. AgentTower keeps its own settings and device records, so pair again and re-enter any optional feed or cloud credentials. You can switch back by disabling the built-in service and re-enabling the standalone plugin. No files are migrated or removed.
+- **Follow dashboard** uses the dashboard's order and labels. Choose **Edit on dashboard** to change them.
+- **Custom layout** lets you choose which cards reach your phone. Drag or use the arrows to reorder, and use the pencil to set a short name or copy a parameter ID. Clear the name to use the dashboard label. Turn off **Include new cards automatically** to keep a fixed selection. Switching layouts preserves your choices and each layout's small-widget pin.
+
+Old phone-only feeds are no longer polled. Their addresses and tokens remain on this host until removed under the widget's **Advanced** settings. The main external setting supports one HTTPS or loopback HTTP address without bearer credentials. No private feeds are copied into it. Review old account-specific filters after upgrading. An uncertain exclusion hides the entire provider until you reselect a card. Previously scheduled custom-layout uploads wait for confirmation in **Display**.
+
+If you already run **iPhone Token Widget**, disable that plugin before enabling the built-in service. Both use port 8792 by default. AgentTower keeps its own settings and device records, so pair again and enter any optional cloud credentials. You can switch back by disabling the built-in service and re-enabling the standalone plugin. No files are migrated or removed.
 
 1. Enable the widget on the host that has your coding sessions. Choose Tailscale, a trusted private LAN or a custom HTTPS reverse proxy. Tailscale is the default. The custom proxy forwards to loopback. LAN traffic uses plain HTTP.
 2. Install Scriptable on the iPhone. Copy the configured **UsageWidget.js** from the widget page into a script named **UsageWidget** and run it once. For QR setup, also install **SetupUsageWidget.js** as **SetupUsageWidget** and follow the pairing page. Refresh an expired pairing code before scanning. Add a Scriptable widget to the Home Screen and select **UsageWidget**.
-3. In **Display**, choose used or remaining percentages, pin a small-widget card and set the refresh cadence. iOS controls actual refresh times. Open **Advanced** for the widget language and port. A custom layout also supports separate external feeds and credentials. Revoke lost devices from the pairing page.
+3. In **Display**, choose used or remaining percentages, pin a small-widget card and set the refresh cadence. iOS controls actual refresh times. Open **Advanced** for language, cloud credentials and the iPhone connection port. This port serves paired devices and is independent of quota collection. Revoke lost devices from the pairing page.
 
-When enabled, the service reads Paseo usage and scans local coding session files for token totals and model activity. It saves cached totals, device token hashes and any configured feed or cloud credentials in the `iphone-widget/` subdirectory of `$PASEO_HOME/plugin-data/agent-tower/` (default home `~/.paseo`). Credentials are stored in plaintext on the host. Treat pairing links, QR codes and configured scripts as private.
+To update an existing Scriptable installation, replace **UsageWidget.js** with the supplied version for balance and unlimited readings and for missing pins. A missing pinned account waits for that account to return. If you set a manual parameter for a cloud widget, copy its new ID in cloud mode.
 
-For optional cloud sync, explicitly enable **Scheduled Push** to send usage snapshots to a GitHub secret Gist or HTTPS webhook. Snapshots remove account fields and host names but may retain custom labels, model names and usage totals. Anyone with a secret Gist link can read it. Cloud QR codes and configured scripts can include a GitHub token or webhook credentials. Use a dedicated token or a separate read-only webhook credential. Turning the widget off stops its listener and scheduled work and retains its configuration.
+### Show two accounts in two small iPhone widgets
+
+1. In **AgentTower → iPhone → Display**, expand **Show different accounts on two small widgets**. Both **Follow dashboard** and **Custom layout** have this option. Check that both cards are visible. Give similar accounts distinct names on the dashboard.
+2. Add two **small** Scriptable widgets to the iPhone Home Screen. Pair once and use the same **UsageWidget** script for both.
+3. Long-press the first widget, select **Edit Widget**, set **Script** to **UsageWidget**, then paste the first card's **Copy parameter ID** value into **Parameter**. Paste only the ID, without quotes.
+4. Repeat on the second widget with the second card's ID. Choose **Copy remaining** or **Copy used** to override the percentage mode for one widget. Leaving the field blank follows the default small-widget selection.
+
+For one account per provider, try `codex|remaining` on the first widget and `deepseek` on the second. For two Codex accounts, copy the full IDs. A direct ID looks like `codex@native:0123456789abcdef01234567:0` and a cloud ID like `codex#0123456789abcdef0123`. These are examples only. Use the values shown by your host. To show the used percentage, append `|used` to the whole ID. For example, `codex@native:0123456789abcdef01234567:0|used`. Appending `|remaining` forces remaining mode. Never enter a token, pairing code, email or display name.
+
+If you see a missing card, verify the source and visibility, refresh the host, then copy the current ID. A provider name alone cannot select among multiple accounts. Copy new IDs after switching between direct and cloud mode. iOS schedules the next refresh.
+
+### Widget data and privacy
+
+When enabled, the service reads the configured quota sources and scans local coding session files for token totals and model activity. It saves cached totals, device token hashes and any saved credentials in the `iphone-widget/` subdirectory of `$PASEO_HOME/plugin-data/agent-tower/` (default home `~/.paseo`). Credentials are stored in plaintext on the host. Treat pairing links, QR codes and configured scripts as private.
+
+For optional cloud sync, explicitly enable **Scheduled Push** to send usage snapshots to a GitHub secret Gist or HTTPS webhook. Snapshots remove account fields and host names but may retain custom labels, model names, API balances and usage totals. Anyone with a secret Gist link can read it. Cloud QR codes and configured scripts can include a GitHub token or webhook credentials. Use a dedicated token or a separate read-only webhook credential. Turning the widget off stops its listener and scheduled work and retains its configuration.
 
 ## Install
 
-Install from GitHub or npm, then open the sidebar entry after Paseo loads the plugin. The runtime ID is `agent-tower`.
+Install from GitHub for the current release, then open the sidebar entry after Paseo loads the plugin. The runtime ID is `agent-tower`.
 
 ```sh
-paseo plugin add git:liuzq1103/agent-tower
-paseo plugin add npm:@liuzq1103/agent-tower
+paseo plugin add git:liuzq1103/agent-tower --ref v0.0.11
 ```
 
-From a checkout, run `npm install`, then `paseo plugin install .`.
+The npm package may lag GitHub releases. From a checkout, run `npm install`, then `paseo plugin install .`.
 
 ## Data
 

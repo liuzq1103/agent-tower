@@ -40,6 +40,7 @@ function matchStrength(native: TowerQuota, magpie: TowerQuota) {
   const planB = magpie.plan?.trim().toLowerCase();
   if (planA && planB && planA !== planB) return 0;
   if (native.account && magpie.account) return native.account === magpie.account ? 2 : 0;
+  if (native.status !== "available" || magpie.status !== "available") return 0;
   const miniMax = family(native) === "minimax";
   const anonymousMiniMax = !native.account && !magpie.account && miniMax;
   // Anonymous reports need corroborating window data. A shared vendor name alone is insufficient.
@@ -56,6 +57,27 @@ function usable(card: TowerQuota, window: Window, now: number) {
 }
 
 function mergePair(native: TowerQuota, magpie: TowerQuota, now: number): TowerQuota {
+  // A failed source can still carry old windows or balances. Keep the native
+  // layout identity, but never recover those numbers via a healthy sibling.
+  if (native.status !== "available" || magpie.status !== "available") {
+    const healthy = native.status === "available" ? native : magpie.status === "available" ? magpie : null;
+    const reading = healthy ?? (magpie.issue === "inactive" || magpie.issue === "signIn"
+      || (magpie.status === "error" && native.status !== "error") ? magpie : native);
+    const source = reading === native ? sourceNative : sourceGateway;
+    const { issue: _issue, ...identity } = native;
+    return {
+      ...identity,
+      plan: native.plan ?? magpie.plan,
+      account: native.account ?? magpie.account,
+      accountName: native.accountName ?? magpie.accountName,
+      status: reading.status,
+      ...(!healthy && reading.issue && { issue: reading.issue }),
+      fetchedAt: reading.fetchedAt,
+      windows: healthy ? healthy.windows.map(w => ({ ...w, source })) : [],
+      balances: healthy?.balances ?? [],
+      sources: [source],
+    };
+  }
   const windows = native.windows.map((window) => ({ ...window, source: sourceNative } as Window));
   const balances = [...native.balances];
   const newer = time(magpie.fetchedAt) > time(native.fetchedAt);
@@ -72,8 +94,7 @@ function mergePair(native: TowerQuota, magpie: TowerQuota, now: number): TowerQu
     else {
       availableBalances.delete(index);
       const previous = balances[index]!;
-      if (balance.remaining === null || magpie.status !== "available"
-        || (previous.remaining !== null && native.status === "available" && !newer)) continue;
+      if (balance.remaining === null || (previous.remaining !== null && !newer)) continue;
       balances[index] = balance;
       nativeBalances--;
     }
@@ -97,7 +118,6 @@ function mergePair(native: TowerQuota, magpie: TowerQuota, now: number): TowerQu
     plan: native.plan ?? magpie.plan,
     account: native.account ?? magpie.account,
     accountName: native.accountName ?? magpie.accountName,
-    status: native.status === "available" || magpie.status === "available" ? "available" : native.status,
     fetchedAt: magpieUsed && newer ? magpie.fetchedAt : native.fetchedAt,
     windows,
     balances,

@@ -9,11 +9,22 @@ import { WidgetScreen } from "./WidgetScreen";
 import { WidgetSettingsScreen } from "./WidgetSettingsScreen";
 import { useWidgetI18n } from "./i18n";
 
-export function WidgetPanel({ onBack, onOpenDashboard, tabs, ...props }: PluginSurfaceProps & { tabs?: ReactNode; onBack?: () => void; onOpenDashboard?: () => void }) {
+export type WidgetPage = "connect" | "display";
+
+type WidgetPanelProps = PluginSurfaceProps & {
+  pageState?: [WidgetPage, (page: WidgetPage) => void];
+  tabs?: ReactNode;
+  onBack?: () => void;
+  onOpenDashboard?: () => void;
+  onManageSources?: () => void;
+};
+
+export function WidgetPanel({ onBack, onOpenDashboard, onManageSources, pageState, tabs, ...props }: WidgetPanelProps) {
   const settings = useSettings(widgetSettings);
   const cache = useQueryClient();
   const { t } = useWidgetI18n(settings.status === "ready" ? settings.values.language : "auto");
-  const [page, setPage] = useState<"connect" | "display">("connect");
+  const localPage = useState<WidgetPage>("connect");
+  const [page, setPage] = pageState ?? localPage;
   const [advanced, setAdvanced] = useState(false);
   const { colors } = props.theme;
   const enabled = settings.status === "ready" && settings.values.enabled;
@@ -66,10 +77,10 @@ export function WidgetPanel({ onBack, onOpenDashboard, tabs, ...props }: PluginS
           <Pressable accessibilityRole="button" onPress={() => setAdvanced(false)}>
             <Text style={{ color: colors.accent }}>‹ {t("nav.overview")}</Text>
           </Pressable>
-          <WidgetSettingsScreen {...props} />
+          <WidgetSettingsScreen {...props} onManageSources={onManageSources} />
         </ScrollView>
       ) : (
-        <WidgetScreen {...props} params={{}} page={page} setPage={setPage} onOpenDashboard={onOpenDashboard ?? onBack} onOpenSettings={() => setAdvanced(true)} />
+        <WidgetScreen {...props} onManageSources={onManageSources} params={{}} page={page} setPage={setPage} onOpenDashboard={onOpenDashboard ?? onBack} onOpenSettings={() => setAdvanced(true)} />
       )}
     </View>
   );

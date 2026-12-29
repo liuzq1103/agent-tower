@@ -47,11 +47,15 @@ export const MOBILE_HTML = `<!doctype html>
       </section>
       <details class="install">
         <summary>添加到 iPhone 桌面 <span aria-hidden="true">↗</span></summary>
-        <ol><li>在 iPhone 安装 Scriptable。</li><li>新建脚本，粘贴 <a href="/scriptable/SetupUsageWidget.js">SetupUsageWidget.js</a> 并运行（或直接从 Paseo 扫码下载组件脚本）。</li><li>输入服务地址与只读令牌，或使用无 Tailscale 云端快照配置。</li><li>长按桌面添加 Scriptable 小组件，选择 UsageWidget（推荐中号）。</li></ol>
-        <p>小号参数：<code>codex</code>、<code>claude</code>、<code>antigravity</code>、<code>minimax</code> 或 <code>glm</code>；追加 <code>|used</code> 改显已用，中号填 <code>page=2|used</code> 翻页并切换视图。</p>
+        <ol>
+          <li>安装 Scriptable，把 AgentTower 提供的 UsageWidget.js 保存为 UsageWidget 并运行一次。扫码配对时另装 <a href="/scriptable/SetupUsageWidget.js">SetupUsageWidget.js</a>。</li>
+          <li>在主屏幕添加两个小号 Scriptable 组件。分别长按 → 编辑小组件 → 脚本（Script），都选 UsageWidget。</li>
+          <li>打开 AgentTower → iPhone → 显示设置 → 两个小号组件分别显示不同账号。复制第一张卡片的完整 ID，粘贴到第一个组件的「参数（Parameter）」。第二个组件填另一张卡片的 ID。</li>
+        </ol>
+        <p>只有一个同类账号时可用简称，例如第一个填 <code>codex|remaining</code>，第二个填 <code>deepseek</code>。多账号请用完整 ID。留空跟随默认选择，末尾加 <code>|used</code> 显示已用比例。API 余额始终显示金额。切换云端和直连后请重新复制。参数里不要填令牌、配对码或邮箱。</p>
       </details>
       <footer><span>OBSERVED BY PASEO <span class="footer-separator">/</span> MADE FOR YOUR IPHONE</span><span id="updated">尚未更新</span></footer>
-      <p class="method">Token = 输入 + 输出 + 缓存读取 + 缓存写入；推理用量已包含在输出中，不重复相加。订阅配额来自 Paseo 原生 Usage Sources，与本地日志统计独立。</p>
+      <p class="method">Token = 输入 + 输出 + 缓存读取 + 缓存写入。推理用量已包含在输出中，不重复相加。订阅额度与 API 余额来自 AgentTower 配置的数据源，与本地日志统计独立。</p>
     </main>
   </div>
   <dialog id="auth">
@@ -138,7 +142,7 @@ function progress(val, cls, lbl) {
 }
 function renderQuotas(cards) {
   const parent = $('quotas'); parent.replaceChildren();
-  if (!cards || !cards.length) { parent.append(node('div', 'empty panel', '尚未读取到有效套餐。请确认 Paseo 已配置订阅或 Usage Sources。')); return; }
+  if (!cards || !cards.length) { parent.append(node('div', 'empty panel', '暂无可用额度卡片，请检查 AgentTower 的额度来源和手机显示设置。')); return; }
   for (const card of cards) {
     const article = node('article', 'panel quota-card');
     const heading = node('div', 'provider-heading');
@@ -152,10 +156,13 @@ function renderQuotas(cards) {
       const state = val == null ? '' : consumed >= 90 ? 'critical' : consumed >= 75 ? 'low' : '';
       const block = node('div', 'window ' + (i ? '' : 'primary ') + state);
       const row = node('div', 'window-heading');
-      const vNode = node('span', 'window-value', val == null ? '—' : String(Math.round(val)));
+      const label = w.expired ? '' : w.valueLabel;
+      const vNode = node('span', 'window-value', label || (val == null ? '—' : String(Math.round(val))));
       if (val != null) vNode.append(node('small', '', '%'));
-      row.append(node('span', 'window-name', w.label + (quotaMode === 'used' ? ' 已用' : ' 剩余')), vNode);
-      block.append(row, progress(val, state, quotaMode === 'used' ? '已用' : '剩余'), node('p', 'window-reset', resetLabel(w)));
+      row.append(node('span', 'window-name', w.label + (label ? '' : quotaMode === 'used' ? ' 已用' : ' 剩余')), vNode);
+      block.append(row);
+      if (!label) block.append(progress(val, state, quotaMode === 'used' ? '已用' : '剩余'));
+      if (!label || w.resetsAt) block.append(node('p', 'window-reset', resetLabel(w)));
       windows.append(block);
     });
     article.append(windows);

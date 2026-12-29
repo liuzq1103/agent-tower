@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { reviewItems, respondOnce, filterActivity, elapsedTurn, taskReviews, compactReview } from "../shared/tower-review";
+import { reviewItems, respondOnce, filterActivity, projectActivity, elapsedTurn, taskReviews, compactReview } from "../shared/tower-review";
 import { agentActivity } from "../shared/agent-tree";
 import type { DashboardAgent } from "../shared/agent-tree";
 import { codexProgress } from "./codex-mcp-fixture";
@@ -255,6 +255,44 @@ describe("AgentTower task reviews", () => {
 });
 
 describe("activity controls", () => {
+  const working = { agent: { ...agent, pendingPermissions: [], title: "Build" }, calls: [] };
+  const worker = { agent: { ...working.agent, id: "child", subagent: true as const, title: "Test" }, calls: [] };
+  const projects = [
+    { label: "Local", project: { name: "First" }, rows: [working, worker] },
+    { label: "Mainserver", project: { name: "Second" }, rows: [working] },
+  ];
+
+  it("counts two projects with three active sessions once each and keeps all matching rows", () => {
+    for (const filter of ["all", "working"] as const) {
+      const { counts, visible } = projectActivity(projects, filter, "");
+      expect(counts).toEqual({ all: 2, working: 2, awaiting: 0, limited: 0 });
+      expect(visible).toEqual(projects);
+      expect(visible).toHaveLength(counts[filter]);
+    }
+    expect(projectActivity(projects, "awaiting", "").visible).toEqual([]);
+    expect(projectActivity([], "all", "").counts).toEqual({ all: 0, working: 0, awaiting: 0, limited: 0 });
+  });
+
+  it("counts each mixed project in every matching filter and searches before counting", () => {
+    const waiting = { agent: { ...agent, id: "request", title: "Approval" }, calls: [] };
+    const mixed = [{ ...projects[0], rows: [working, waiting, worker] }, projects[1]];
+    const result = projectActivity(mixed, "awaiting", "");
+    expect(result.counts).toEqual({ all: 2, working: 2, awaiting: 1, limited: 0 });
+    expect(result.visible).toEqual([{ ...mixed[0], rows: [waiting] }]);
+    expect(projectActivity(mixed, "working", "approval")).toEqual({
+      counts: { all: 1, working: 0, awaiting: 1, limited: 0 }, visible: [],
+    });
+    expect(projectActivity(mixed, "all", " MAINserver ").visible).toEqual([projects[1]]);
+    expect(projectActivity(mixed, "working", "test").visible[0].rows).toEqual([worker]);
+    expect(mixed[0].rows).toHaveLength(3);
+  });
+
+  it("distinguishes identically named project cards on two hosts", () => {
+    const same = [projects[0], { ...projects[0], label: "Mainserver" }];
+    expect(projectActivity(same, "all", "First").counts.all).toBe(2);
+    expect(projectActivity(same, "working", "local").counts.working).toBe(1);
+  });
+
   it("searches projects, agents, and live routes without mixing working and waiting", () => {
     const waiting = { agent, calls: [] };
     const working = { agent: { ...agent, id: "two", pendingPermissions: [], title: "Release" }, calls: [{ model: "MiniMax-M4" }] };

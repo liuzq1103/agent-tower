@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "vitest";
 import { CloudSnapshotPusher } from "../../server/widget/cloudPush";
 import { sanitizeForCloud } from "../../server/widget/collector";
-import { WidgetSettingsSchema } from "../../shared/widget/settings";
+import { needsWidgetCloudReview, widgetSettings, WidgetSettingsSchema, withWidgetLayout } from "../../shared/widget/settings";
 import type { CloudMetaState, StoredSecrets } from "../../server/widget/state";
 import type { OverviewPayload } from "../../shared/widget/types";
 
@@ -98,9 +98,29 @@ test("scheduled dashboard sync keeps the last snapshot while waiting for Paseo",
   assert.equal((await pusher.push()).skipped, true);
 });
 
+test("old custom cloud schedules wait for review even on manual retry", async () => {
+  let settings = WidgetSettingsSchema.parse({ cloudEnabled: true, followDashboard: false });
+  const overview = sampleOverview();
+  const pusher = new CloudSnapshotPusher({
+    getSettings: () => settings, getSecrets: () => ({}), getCloudMeta: () => ({}),
+    getOverview: () => overview, saveCloudMeta: async () => assert.fail("unexpected metadata write"),
+    fetcher: async () => assert.fail("unexpected cloud upload"),
+  });
+  assert.equal((await pusher.push()).skipped, true);
+  assert.equal((await pusher.push(true)).ok, false);
+  const mirrored = withWidgetLayout(settings, true);
+  assert.equal(needsWidgetCloudReview(mirrored), true);
+  assert.equal(needsWidgetCloudReview(withWidgetLayout(mirrored, false)), true);
+  assert.equal(needsWidgetCloudReview(widgetSettings.schema.parse({ cloudEnabled: true, followDashboard: true })), false);
+  settings = { ...mirrored, customCloudConfirmed: true };
+  assert.equal(needsWidgetCloudReview(settings), false);
+  overview.sources.quotas = { state: "unavailable", observedAt: null };
+  assert.equal((await pusher.push()).skipped, true);
+});
+
 test("CloudSnapshotPusher creates Private Gist on POST, skips unchanged payloads, PATCHes on change, and verifies pull", async () => {
   let settings = WidgetSettingsSchema.parse({
-    cloudEnabled: true,
+    cloudEnabled: true, customCloudConfirmed: true,
     cloudProvider: "github-gist",
   });
   const secrets: StoredSecrets = { githubToken: "ghp_test_token_123" };
@@ -185,7 +205,7 @@ test("CloudSnapshotPusher creates Private Gist on POST, skips unchanged payloads
 
 test("CloudSnapshotPusher supports custom HTTPS webhook push and pull", async () => {
   const settings = WidgetSettingsSchema.parse({
-    cloudEnabled: true,
+    cloudEnabled: true, customCloudConfirmed: true,
     cloudProvider: "webhook",
     webhookPushUrl: "https://snapshot.example.com/ingest",
     webhookPullUrl: "https://snapshot.example.com/read",

@@ -26,6 +26,8 @@ const quotaSchema = z.object({
   account: z.string().nullable(),
   accountName: z.string().nullable().optional(),
   status,
+  // Send only a safe category. Gateway errors can contain credentials.
+  issue: z.enum(["signIn", "inactive", "noReading"]).optional(),
   fetchedAt: timestamp,
   windows: z.array(windowSchema),
   balances: z.array(balanceSchema),

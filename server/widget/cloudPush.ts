@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { followsDashboard, type WidgetSettings } from "../../shared/widget/settings";
+import { needsWidgetCloudReview, type WidgetSettings } from "../../shared/widget/settings";
 import type { CloudStatus, OverviewPayload } from "../../shared/widget/types";
 import { sanitizeForCloud } from "./collector";
 import { checkCloudUrl } from "./network";
@@ -151,7 +151,10 @@ export class CloudSnapshotPusher {
 
     const overview = this.deps.getOverview();
     // Wait for the first Paseo context instead of replacing a valid remote snapshot with empty cards.
-    if (!force && followsDashboard(settings) && overview.sources.quotas.state === "unavailable") {
+    if (needsWidgetCloudReview(settings)) {
+      return { ok: false, skipped: true, latencyMs: 0, detail: "Review iPhone cards in Display before resuming cloud sync." };
+    }
+    if (!force && overview.sources.quotas.state === "unavailable") {
       return { ok: true, skipped: true, latencyMs: 0, detail: "Waiting for dashboard quotas." };
     }
     const sanitized = sanitizeForCloud(overview);

@@ -33,6 +33,7 @@ export const towerSettings = defineSettings({
     quotaLayout: z.array(z.object({
       key: z.string().min(1).max(160),
       name: z.string().trim().max(48),
+      hidden: z.boolean().optional(),
     })).default([]),
     pinnedQuota: z.object({
       key: z.string().min(1).max(160),
@@ -53,3 +54,19 @@ export const towerSettings = defineSettings({
 
 export type TowerSettings = z.output<typeof towerSettings.schema>;
 export const defaultTowerSettings = towerSettings.schema.parse({});
+
+// Keep the iPhone source summary and the actual requests in agreement.
+export function subscriptionSources(settings: TowerSettings) {
+  const mode = settings.quotaSource;
+  return {
+    paseo: mode === "auto" || mode === "paseo" || mode === "both",
+    magpie: mode === "magpie" || mode === "both" || (mode === "auto" && settings.magpieEnabled),
+    external: mode === "auto" || mode === "external" ? externalQuotaUrl(settings.externalQuotaFeed) : null,
+  };
+}
+
+export function subscriptionSettingsKey(settings: TowerSettings) {
+  const sources = subscriptionSources(settings);
+  return JSON.stringify([settings.quotaSource, sources.magpie && settings.magpiePort,
+    sources.external?.href, settings.quotaLayoutSeed, settings.quotaLayout]);
+}

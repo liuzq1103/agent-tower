@@ -1,9 +1,12 @@
+import { execCommand } from "@getpaseo/plugin/server";
 import path from "node:path";
-import { dashboardCards } from "../../shared/quota-layout";
+import { z } from "zod";
+import { dashboardCards, formatQuotaBalance } from "../../shared/quota-layout";
 import type { TowerSettings } from "../../shared/tower-settings";
 import type { TowerSubscriptions } from "../../shared/tower-usage";
 import type { TokenSummary } from "../../shared/widget/rpc";
-import { normalizeProviderFamily, type QuotaFetchResult } from "./quotas";
+import { normalizeNative } from "../tower-usage";
+import { normalizeProviderFamily, resolvePaseoBinary, UsageReportEntryCliSchema, type QuotaFetchResult } from "./quotas";
 import { resolvePluginDataDir } from "./state";
 import { localDayKey, scanLocalTokens, type TokenAggregationResult } from "./tokens";
 
@@ -27,10 +30,50 @@ export function tokenSummary({ observedAt, today, week, trend, rankings }: Token
   return { observedAt, today, week, trend, models: rankings.models };
 }
 
+const cachedEntry = UsageReportEntryCliSchema.extend({
+  report: UsageReportEntryCliSchema.shape.report.extend({
+    balances: z.array(z.object({
+      label: z.string().default(""), remaining: z.number().nullish(), unit: z.enum(["tokens", "usd", "credits", "requests"]),
+    })).nullish(),
+    details: z.array(z.object({ id: z.string(), value: z.string() })).nullish(),
+  }),
+});
+
+// Older hosts have no background SDK context. Read only the
+// local usage cache, then run it through the dashboard's normal identity and
+// account masking logic. A CLI card ID is never a phone selection key.
+export async function readCachedNative(seed: string): Promise<TowerSubscriptions["native"]> {
+  try {
+    const { stdout } = await execCommand(resolvePaseoBinary(), ["usage", "ls", "--json"], { timeout: 5_000 });
+    const rows = z.array(z.unknown()).parse(JSON.parse(stdout));
+    const quotas = rows.flatMap((row, index) => {
+      const parsed = cachedEntry.safeParse(row);
+      if (!parsed.success) return [];
+      const { sourceId, sourceLabel, account, fetchedAt, report } = parsed.data;
+      const name = sourceLabel || sourceId;
+      return [normalizeNative({
+        providerId: sourceId, displayName: account?.label ? name + " (" + account.label + ")" : name,
+        status: report.status === "not_fetched" ? "unavailable" : report.status,
+        planLabel: report.planLabel ?? null, fetchedAt: report.observedAt ?? fetchedAt ?? null,
+        windows: report.windows ?? [], balances: report.balances, details: report.details,
+      }, index, fetchedAt ?? "", seed)];
+    });
+    return { status: quotas.length ? "available" : rows.length ? "error" : "unavailable", quotas };
+  } catch {
+    return { status: "error", quotas: [] };
+  }
+}
+
 // One layout key per source/account/slot. Do not match by a display name or export raw account names.
 export function projectDashboard(data: TowerSubscriptions, settings: TowerSettings, now: number): QuotaFetchResult {
-  const ordered = dashboardCards(data, settings.quotaLayout);
-  if (!ordered.length && [data.native, data.magpie, data.external].some(s => s.status === "error")) {
+  // Filter after assigning slots so an unavailable sibling cannot move a pin.
+  const ordered = dashboardCards(data, settings.quotaLayout).filter(({ quota }) =>
+    quota.status === "available" && (quota.windows.some(w => w.unlimited || w.remainingPct !== null)
+      || quota.balances.some(b => b.remaining !== null)));
+  // A successful response containing only retired entries is authoritative.
+  // An unrelated source failure must not restore those entries from memory.
+  const sources = [data.native, data.magpie, data.external];
+  if (!sources.some(s => s.quotas.length) && sources.some(s => s.status === "error")) {
     throw new Error("Dashboard quotas unavailable");
   }
   const counts = new Map<string, number>();
@@ -54,10 +97,18 @@ export function projectDashboard(data: TowerSubscriptions, settings: TowerSettin
         sourceName: quota.sources?.join(" + ") || source,
         plan: quota.plan || "", account: null, status: quota.status,
         stale: quota.status !== "available", updatedAt: quota.fetchedAt, usage: null,
-        windows: quota.windows.map((w, index) => ({
-          id: String(index), label: w.label, remainingPercent: w.remainingPct,
-          usedPercent: w.remainingPct === null ? null : 100 - w.remainingPct, resetsAt: w.resetsAt,
-        })),
+        windows: [
+          ...quota.windows.flatMap((w, index) => w.unlimited || w.remainingPct !== null ? [{
+            id: String(index), label: w.label, remainingPercent: w.unlimited ? null : w.remainingPct,
+            usedPercent: w.unlimited || w.remainingPct === null ? null : 100 - w.remainingPct, resetsAt: w.resetsAt,
+            ...(w.unlimited && { valueLabel: "∞" }),
+          }] : []),
+          ...quota.balances.flatMap((b, index) => b.remaining === null ? [] : [{
+            id: "balance-" + index, label: b.label || (provider === "deepseek" ? "API" : b.unit) || "Balance", remainingPercent: null,
+            usedPercent: null, resetsAt: null,
+            valueLabel: provider === "deepseek" ? formatQuotaBalance(b.remaining, b.unit) : String(b.remaining),
+          }]),
+        ],
       };
     }),
   };

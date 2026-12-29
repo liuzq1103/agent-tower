@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, TextInput, View, type ScrollView as NativeScrollView } from "react-native";
-import { arrangeQuotas, dashboardCards, lowestQuotaWindow, quotaSummary, saveQuotaLayout } from "../shared/quota-layout";
+import { allDashboardCards, arrangeQuotas, companionQuotaWindow, formatQuotaBalance, lowestQuotaWindow, quotaSummary, withQuotaLayout, withQuotaPin } from "../shared/quota-layout";
 import { towerSettings, type TowerSettings } from "../shared/tower-settings";
 import { towerSubscriptionsRpc, type TowerQuota, type TowerSubscriptions } from "../shared/tower-usage";
 import { useTowerTranslation } from "./i18n";
@@ -12,9 +12,15 @@ import { QuotaSourceOptions, sourceLabels } from "./TowerSettings";
 
 type Colors = PluginScreenProps["theme"]["colors"];
 
-function quotaError(data: TowerSubscriptions) {
-  return [data.native, data.magpie, data.external].some((source) =>
-    source.status === "error" || source.quotas.some((quota) => quota.status === "error"));
+function sourceFailed(data: TowerSubscriptions) {
+  return [data.native, data.magpie, data.external].some(source => source.status === "error");
+}
+
+function quotaIssue(quota: TowerQuota) {
+  if (quota.status === "available") return null;
+  if (quota.issue === "signIn") return "tower.quotaSignIn";
+  if (quota.issue === "inactive") return "tower.quotaInactive";
+  return quota.status === "error" ? "tower.quotaReadFailed" : "tower.quotaNoReading";
 }
 
 function QuotaEditor({ cards, colors, save, cancel, saving, showNames }: {
@@ -34,11 +40,24 @@ function QuotaEditor({ cards, colors, save, cancel, saving, showNames }: {
   };
   return (
     <View style={{ padding: 12, gap: 10, borderRadius: 10, backgroundColor: colors.surface1, maxWidth: 760 }}>
-      {draft.map(({ key, quota, source, name }, index) => (
+      <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{t("tower.cardVisibilityHint")}</Text>
+      {draft.map(({ key, quota, source, name, hidden }, index) => (
         <View key={key} style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-          <Text style={{ color: colors.foregroundMuted, fontSize: 12, flexBasis: 200, flexGrow: 1 }}>
-            {[quota.label, showNames ? quota.accountName ?? quota.account : quota.account, quota.sources?.join(" + ") ?? source].filter(Boolean).join(" · ")}
-          </Text>
+          <View style={{ flexDirection: "row", alignItems: "center", flexBasis: 220, flexGrow: 1, gap: 8 }}>
+            <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: !hidden, disabled: saving }}
+              accessibilityLabel={[t("tower.showCard"), name || quota.label, index + 1].join(" · ")}
+              disabled={saving} onPress={() => setDraft(items => items.map(item =>
+                item.key === key ? { ...item, hidden: !item.hidden } : item))}
+              style={{ minHeight: 40, minWidth: 40, alignItems: "center", justifyContent: "center" }}>
+              <Icon name={hidden ? "Square" : "SquareCheck"} size={20} color={hidden ? colors.foregroundMuted : colors.accent} />
+            </Pressable>
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text style={{ color: hidden ? colors.foregroundMuted : colors.foreground, fontSize: 12 }}>
+                {[quota.label, showNames ? quota.accountName ?? quota.account : quota.account, quota.sources?.join(" + ") ?? source].filter(Boolean).join(" · ")}
+              </Text>
+              {quotaIssue(quota) && <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{t(quotaIssue(quota)!)}</Text>}
+            </View>
+          </View>
           <View style={{ flexDirection: "row", flexBasis: 235, flexGrow: 2, flexShrink: 1, alignItems: "center", gap: 6 }}>
             <TextInput accessibilityLabel={`${t("tower.cardName")} ${index + 1}`} value={name} maxLength={48}
               placeholder={quota.label} placeholderTextColor={colors.foregroundMuted}
@@ -72,7 +91,7 @@ function QuotaEditor({ cards, colors, save, cancel, saving, showNames }: {
   );
 }
 
-function QuotaCard({ quota, source, showAccountNames, colors, width, language, pin, setPin, saving }: {
+function QuotaCard({ quota, source, showAccountNames, colors, width, language, pin, setPin, saving, expanded, toggleAll }: {
   quota: TowerQuota;
   source: string;
   showAccountNames: boolean;
@@ -82,9 +101,10 @@ function QuotaCard({ quota, source, showAccountNames, colors, width, language, p
   pin: TowerSettings["pinnedQuota"];
   setPin: (pinned: boolean, period?: string) => void;
   saving: boolean;
+  expanded: boolean;
+  toggleAll: () => void;
 }) {
   const { t } = useTowerTranslation();
-  const [expanded, setExpanded] = useState(false);
   const formatTime = (value: string) => new Date(value).toLocaleString(language === "auto" ? undefined : language, {
     month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
   });
@@ -94,6 +114,7 @@ function QuotaCard({ quota, source, showAccountNames, colors, width, language, p
   const account = showAccountNames ? quota.accountName ?? quota.account : quota.account;
   const caption = [quota.plan, account].filter(Boolean).join(" · ");
   const muted = { color: colors.foregroundMuted, fontSize: 11 };
+  const issue = quotaIssue(quota);
   const canPin = pin || quota.windows.some(w => !w.unlimited) || (!quota.windows.length && quota.balances.length > 0);
   const periods = pin ? [...new Set(quota.windows.filter(w => !w.unlimited && w.label).map(w => w.label))] : [];
   if (pin?.window && !periods.includes(pin.window)) periods.push(pin.window);
@@ -117,8 +138,8 @@ function QuotaCard({ quota, source, showAccountNames, colors, width, language, p
           </Pressable>
         ) : null}
       </View>
-      {quota.status !== "available" ? <Text style={muted}>{t("tower.usageUnavailable")}</Text> : null}
-      {quota.windows.slice(0, expanded ? undefined : 2).map((entry, index) => {
+      {issue && <Text style={{ color: quota.status === "error" ? colors.statusWarning : colors.foregroundMuted, fontSize: 13 }}>{t(issue)}</Text>}
+      {!issue && quota.windows.slice(0, expanded ? undefined : 2).map((entry, index) => {
         const remaining = entry.remainingPct;
         const expired = Boolean(entry.resetsAt && Date.parse(entry.resetsAt) <= now);
         const tone = expired || quota.status !== "available" ? colors.foregroundMuted
@@ -148,11 +169,11 @@ function QuotaCard({ quota, source, showAccountNames, colors, width, language, p
           </View>
         );
       })}
-      {quota.balances.map((balance, index) => (
+      {!issue && quota.balances.map((balance, index) => (
         <View key={index} style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: 4 }}>
           <Text style={{ color: colors.foreground, fontSize: 12 }}>{balance.label || t("tower.quotaBalance")}</Text>
           <Text style={{ color: colors.accent, fontSize: 12, fontWeight: "700" }}>
-            {balance.remaining === null ? t("tower.metricUnknown") : [balance.remaining.toLocaleString(), balance.unit].filter(Boolean).join(" ")}
+            {balance.remaining === null ? t("tower.metricUnknown") : formatQuotaBalance(balance.remaining, balance.unit)}
           </Text>
         </View>
       ))}
@@ -177,8 +198,8 @@ function QuotaCard({ quota, source, showAccountNames, colors, width, language, p
       ) : null}
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, marginTop: "auto" }}>
         {quota.fetchedAt ? <Text style={{ ...muted, flexGrow: 1 }}>{t("tower.asOf", { time: formatTime(quota.fetchedAt) })}</Text> : null}
-        {quota.windows.length > 2 ? <Pressable accessibilityRole="button" hitSlop={6} aria-expanded={expanded}
-          onPress={() => setExpanded((current) => !current)}>
+        {!issue && quota.windows.length > 2 ? <Pressable accessibilityRole="button" hitSlop={6} aria-expanded={expanded}
+          onPress={toggleAll}>
           <Text style={{ color: showWarning ? hiddenMinimum <= 10 ? colors.statusDanger : colors.statusWarning : colors.accent, fontSize: 12 }}>
             {showWarning ? `${t("tower.remaining", { pct: Math.round(hiddenMinimum * 10) / 10 })} · ` : ""}
             {expanded ? t("tower.showLess") : `${t("tower.showAll")} (${quota.windows.length})`}
@@ -202,8 +223,7 @@ export function useSubscriptionQuotas(hostId: string, config: TowerSettings, set
     queryKey: ["agent-tower", "subscriptions", hostId, revision],
     queryFn: async () => {
       const result = await read(manualRefresh() ? { forceRefresh: true } : {});
-      if (quotaError(result) && ![result.native, result.magpie, result.external].some((source) =>
-        source.quotas.some((quota) => quota.status === "available"))) {
+      if (sourceFailed(result) && ![result.native, result.magpie, result.external].some(source => source.quotas.length)) {
         throw new Error("Quota sources unavailable");
       }
       return result;
@@ -230,17 +250,21 @@ export function useSubscriptionQuotas(hostId: string, config: TowerSettings, set
     }
   };
   const data = query.data;
-  const cards = data ? dashboardCards(data, config.quotaLayout, t("tower.externalLabel")) : [];
+  const allCards = data ? allDashboardCards(data, config.quotaLayout, t("tower.externalLabel")) : [];
+  const cards = allCards.filter(card => !card.hidden);
   const needsFeed = config.quotaSource === "external" && !config.externalQuotaFeed;
-  const error = query.isError || (data && quotaError(data));
+  const error = query.isError || (data && sourceFailed(data)) || cards.some(card => card.quota.status === "error");
   const pin = config.pinnedQuota;
   const pinnedCard = pin && cards.find(card => card.key === pin.key);
-  const reading = query.isError ? undefined : quotaSummary(cards, Date.now(), pin)[0];
+  const now = Date.now();
+  const reading = query.isError ? undefined : quotaSummary(cards, now, pin)[0];
+  const current = reading && cards.find(card => card.key === reading.key);
+  const companion = current && companionQuotaWindow(current.quota, reading.label, now);
   const balance = !query.isError && !pin?.window && pinnedCard?.quota.status === "available" && !pinnedCard.quota.windows.length
     ? pinnedCard.quota.balances.find(item => item.remaining !== null) : undefined;
   const missingPin = !!pin && !query.isLoading && !reading && !balance;
-  return { query, data, cards, needsFeed, error, editing, setEditing, revision, refresh, refreshDisabled,
-    pinnedCard, reading, balance, missingPin };
+  return { query, data, allCards, cards, needsFeed, error, editing, setEditing, revision, refresh, refreshDisabled,
+    pinnedCard, reading, companion, balance, missingPin };
 }
 
 export function SubscriptionQuotas({ config, settings, colors, compact, state, focusKey }: {
@@ -254,6 +278,8 @@ export function SubscriptionQuotas({ config, settings, colors, compact, state, f
   const { t } = useTowerTranslation();
   const [width, setWidth] = useState(0);
   const [showSources, setShowSources] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const toggleAll = () => setExpanded(current => !current);
   const { query, data, cards, needsFeed, error, editing, setEditing, revision, refresh, refreshDisabled } = state;
   const slots = Math.max(1, Math.min(cards.length, Math.floor((width + 12) / 288)));
   const peek = cards.length > slots && slots === 1 && width >= 324 ? 28 : 0;
@@ -279,11 +305,11 @@ export function SubscriptionQuotas({ config, settings, colors, compact, state, f
   const pinDisabled = settings.status !== "ready" || settings.saving || editing === revision;
   const savePin = (pinnedQuota?: TowerSettings["pinnedQuota"]) => {
     if (settings.status !== "ready" || pinDisabled) return;
-    void settings.save({ ...config, pinnedQuota,
-      quotaLayoutSeed: config.quotaLayoutSeed ?? data?.layoutSeed }, settings.revision);
+    void settings.save(withQuotaPin(config, pinnedQuota, data?.layoutSeed), settings.revision);
   };
   const quotaCards = cards.map(({ key, name, quota, source }) =>
     <QuotaCard key={key} quota={name ? { ...quota, label: name } : quota} source={source} showAccountNames={config.showAccountNames}
+      expanded={expanded} toggleAll={toggleAll}
       pin={key === config.pinnedQuota?.key ? config.pinnedQuota : undefined} saving={pinDisabled}
       setPin={(enabled, window) => savePin(enabled ? { key, window } : undefined)}
       colors={colors} width={cardWidth} language={config.language} />,
@@ -319,7 +345,7 @@ export function SubscriptionQuotas({ config, settings, colors, compact, state, f
               {t(query.isFetching ? "tower.refreshingQuotas" : "tower.refreshQuotas")}
             </Text>}
           </Pressable>
-          {cards.length > 0 && settings.status === "ready" && editing !== settings.revision && (
+          {state.allCards.length > 0 && settings.status === "ready" && editing !== settings.revision && (
             <Pressable accessibilityRole="button" disabled={settings.saving} onPress={() => { setShowSources(false); setEditing(settings.revision); }}
               style={{ minHeight: 40, paddingHorizontal: compact ? 2 : 12, justifyContent: "center" }}>
               <Text style={{ color: colors.accent, fontWeight: "600", fontSize: 12 }}>{t("tower.editCards")}</Text>
@@ -348,18 +374,18 @@ export function SubscriptionQuotas({ config, settings, colors, compact, state, f
         <Text accessibilityLiveRegion="polite" style={{ color: error ? colors.statusWarning : colors.foregroundMuted, fontSize: 12 }}>
           {t(needsFeed ? "tower.externalMissing" : query.isLoading ? "loading"
             : query.isError ? (cards.length ? "tower.previousReading" : "tower.quotaRefreshFailed")
-            : error ? (cards.length ? "tower.quotaPartial" : "tower.usageUnavailable") : "tower.quotaEmpty")}
+            : error ? (cards.length ? "tower.quotaPartial" : "tower.quotaRefreshFailed")
+            : state.allCards.length ? "tower.allCardsHidden" : "tower.quotaEmpty")}
         </Text>
       ) : null}
       {settings.status === "ready" && editing === settings.revision ? (
-        <QuotaEditor cards={cards} colors={colors} saving={settings.saving} cancel={() => setEditing(null)}
+        <QuotaEditor cards={state.allCards} colors={colors} saving={settings.saving} cancel={() => setEditing(null)}
           showNames={config.showAccountNames} save={async (draft) => {
-            const result = await settings.save({ ...config, quotaLayout: saveQuotaLayout(config.quotaLayout, draft),
-              quotaLayoutSeed: data?.layoutSeed ?? config.quotaLayoutSeed }, settings.revision);
+            const result = await settings.save(withQuotaLayout(config, draft, data?.layoutSeed), settings.revision);
             if (result) setEditing(null);
           }} />
       ) : cards.length > 0 ? (
-        <ScrollView ref={scroller} horizontal contentContainerStyle={{ gap: 12, paddingBottom: 4, alignItems: "stretch" }}>
+        <ScrollView ref={scroller} horizontal contentContainerStyle={{ gap: 12, paddingBottom: 4, alignItems: expanded ? "flex-start" : "stretch" }}>
           {quotaCards}
         </ScrollView>
       ) : null}

@@ -1,11 +1,12 @@
 // UsageWidget · paseo-iphone-token-widget · MIT
 // Supports Paseo Direct mode (Tailscale / LAN / custom HTTPS) and Cloud Snapshot mode (unlisted GitHub Secret Gist / HTTPS Webhook).
-// Widget parameter: a provider id for the small family (claude, codex, antigravity, minimax, glm),
-// optionally "|used" to show consumed instead of remaining percent (codex|used),
-// or "|remaining" to show what is left again.
-// One account of a vendor is named codex@<account>; the vendor on its own selects the first account.
+// For two small widgets select UsageWidget on both. Long-press each > Edit Widget >
+// Parameter and paste a different full ID from AgentTower > iPhone > Display.
+// With one account per service, e.g. codex|remaining and deepseek also work.
+// Leave blank for the default. Append |used or |remaining for a percentage override.
+// Do not enter email addresses, pairing codes or tokens. Cloud and direct IDs differ.
 // On medium and large families "used" flips every card, "page=2|used" selects another page,
-// and comma-separated ids ("codex,glm" or "codex,codex@account|used") show custom subsets per widget instance.
+// and comma-separated ids ("codex,glm") show custom subsets per widget instance.
 const SETTINGS_KEY = "paseo-iphone-token-widget-v1";
 let PAIRED = null;
 
@@ -352,7 +353,7 @@ function denseMediumStyle(frame) {
   return style;
 }
 
-function direction() { return showUsed ? "用" : "剩"; }
+function direction(win) { return win.valueLabel ? (win.valueLabel === "∞" ? "不限" : "余") : showUsed ? "用" : "剩"; }
 
 function splitLabel(label) {
   const parts = String(label).split("·").map(part => part.trim()).filter(Boolean);
@@ -377,6 +378,7 @@ function value(win) {
 }
 
 function percent(win) {
+  if (!expired(win) && win.valueLabel) return win.valueLabel;
   const current = value(win);
   return current == null ? "—" : Math.round(current) + "%";
 }
@@ -389,6 +391,7 @@ function accent(win) {
 }
 
 function reset(win) {
+  if (win.valueLabel && !win.resetsAt) return win.valueLabel === "∞" ? "不限额度" : "可用余额";
   const parsed = parseReset(win);
   if (parsed.state === "expired") return "已到期 · 待更新";
   if (parsed.state === "unknown") return "重置时间未知";
@@ -399,6 +402,7 @@ function reset(win) {
 }
 
 function shortReset(win) {
+  if (win.valueLabel && !win.resetsAt) return win.valueLabel === "∞" ? "不限" : "余额";
   const parsed = parseReset(win);
   if (parsed.state === "expired") return "待更新";
   if (parsed.state === "unknown") return "时间未知";
@@ -468,6 +472,10 @@ function clock(val) {
 
 const BAR_HEIGHT = 4;
 function bar(parent, win, width) {
+  if (win.valueLabel) {
+    parent.addSpacer(BAR_HEIGHT);
+    return;
+  }
   const current = value(win);
   const row = parent.addStack();
   row.layoutHorizontally();
@@ -506,7 +514,6 @@ const wantsUsed = parameter.some(part => part.toLowerCase() === "used");
 const wantsRemaining = parameter.some(part => part.toLowerCase() === "remaining");
 const showUsed = wantsUsed || (!wantsRemaining && plugin.widgetMode === "used");
 const chosen = selectors[0] || plugin.widgetCard || "";
-const requested = chosen || "codex";
 const emptyWindow = { label: "Quota", remainingPercent: null, usedPercent: null, resetsAt: null };
 
 function subscriptionGrid(parent, cards, sharedWindow) {
@@ -618,7 +625,7 @@ function subscriptionGrid(parent, cards, sharedWindow) {
         }
         const valueRow = line(column, numberSize, cellWidth);
         valueRow.centerAlignContent();
-        text(valueRow, direction(), wordSize, colors.muted);
+        text(valueRow, direction(primary), wordSize, colors.muted);
         valueRow.addSpacer(NUMBER_GAP);
         text(valueRow, percent(primary), numberSize, accent(primary), "medium", 0.68);
         if (tag) {
@@ -631,7 +638,7 @@ function subscriptionGrid(parent, cards, sharedWindow) {
         const numberSize = valueSize(cellWidth, wordSize, style.value, 0);
         const valueRow = line(column, numberSize, cellWidth);
         valueRow.centerAlignContent();
-        text(valueRow, direction(), wordSize, colors.muted);
+        text(valueRow, direction(primary), wordSize, colors.muted);
         valueRow.addSpacer(NUMBER_GAP);
         text(valueRow, percent(primary), numberSize, accent(primary), "medium", 0.68);
         atLeft(valueRow);
@@ -648,7 +655,7 @@ function subscriptionGrid(parent, cards, sharedWindow) {
         }
         if (secondary) {
           column.addSpacer(dense ? 2 : 3);
-          const secLine = fitLabelWithSuffix(windowLabel(secondary), (showUsed ? " 用 " : " 剩 ") + percent(secondary), style.secondary, cellWidth);
+          const secLine = fitLabelWithSuffix(windowLabel(secondary), " " + direction(secondary) + " " + percent(secondary), style.secondary, cellWidth);
           text(column, secLine, style.secondary, accent(secondary), null, 0.78);
         }
       } else if (!dense) {
@@ -720,16 +727,16 @@ if (!hasValidConfig(settings) || !data || data.schemaVersion !== 1) {
     const same = cards.filter(c => c && String(c.id).toLowerCase() === lower);
     if (same.length === 1) return same[0];
     const vendor = PROVIDER_ALIASES[lower] || lower;
-    const byProvider = cards.find(c => c && (c.provider === vendor || c.provider === lower));
-    if (byProvider) return byProvider;
+    const byProvider = cards.filter(c => c && (c.provider === vendor || c.provider === lower));
+    if (byProvider.length) return byProvider.length === 1 ? byProvider[0] : null;
     return cards.find(c => c && String(c.account || "").toLowerCase() === lower) || null;
   }
 
   if (family === "small") {
     const cards = data.subscriptions || [];
     const found = resolveCard(cards, chosen);
-    const card = found || cards.find(c => c && c.usage && c.usage.today) || cards[0];
-    const missing = Boolean(chosen) && !found && Boolean(card);
+    const card = looksLikeToken ? null : chosen ? found : cards.find(c => c && c.usage && c.usage.today) || cards[0];
+    const missing = looksLikeToken || (Boolean(chosen) && !found);
     const primary = (card && card.windows && card.windows[0]) || emptyWindow;
 
     const name = widget.addStack();
@@ -738,7 +745,7 @@ if (!hasValidConfig(settings) || !data || data.schemaVersion !== 1) {
     text(name, title.label, title.size, colors.text, "medium");
     name.addSpacer(4);
     if (missing || looksLikeToken) {
-      text(name, shortenName(looksLikeToken ? "参数里的是令牌" : "未找到 " + requested, 8, Math.max(60, layout.width * 0.42)), 8, colors.warning);
+      text(name, shortenName(looksLikeToken ? "参数里的是令牌" : "固定卡片不可用", 8, Math.max(60, layout.width * 0.42)), 8, colors.warning);
     } else {
       text(name, windowLabel(primary), 9, colors.muted);
     }
@@ -747,18 +754,20 @@ if (!hasValidConfig(settings) || !data || data.schemaVersion !== 1) {
     widget.addSpacer(2);
     const valueRow = widget.addStack();
     valueRow.centerAlignContent();
-    text(valueRow, direction(), 13, colors.muted);
+    text(valueRow, direction(primary), 13, colors.muted);
     valueRow.addSpacer(4);
-    text(valueRow, percent(primary), 34, accent(primary), "medium");
+    const valueText = percent(primary);
+    const size = primary.valueLabel ? Math.min(34, Math.max(15, Math.floor((layout.width - 24) / nameWidth(valueText)))) : 34;
+    text(valueRow, valueText, size, accent(primary), "medium");
     atLeft(valueRow);
 
     widget.addSpacer(5);
     bar(widget, primary, layout.width);
     widget.addSpacer(5);
-    text(widget, reset(primary), 9, colors.muted);
+    text(widget, missing ? "请在显示设置中复制完整参数 ID" : reset(primary), 9, colors.muted);
     if (card && card.windows && card.windows[1]) {
       widget.addSpacer(2);
-      text(widget, windowLabel(card.windows[1]) + (showUsed ? " 用 " : " 剩 ") + percent(card.windows[1]), 9, colors.muted);
+      text(widget, windowLabel(card.windows[1]) + " " + direction(card.windows[1]) + " " + percent(card.windows[1]), 9, colors.muted);
     }
     widget.addSpacer();
 

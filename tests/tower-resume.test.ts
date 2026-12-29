@@ -6,7 +6,7 @@ import { createResumeService } from "../server/tower-resume";
 import { defaultResumePrompt, continueSessionRpc, resumeListRpc, resumeProjectRpc, resumeSetRpc } from "../shared/tower-resume";
 import { DAY, quotaStop, resetTime } from "../server/quota-stop";
 import { activeRows } from "../shared/tower-calls";
-import { filterActivity, reviewItems } from "../shared/tower-review";
+import { filterActivity, projectActivity, reviewItems } from "../shared/tower-review";
 import type { DashboardAgent } from "../shared/agent-tree";
 
 const epoch = Date.parse("2026-12-16T05:00:00Z");
@@ -546,6 +546,11 @@ describe("quota stops", () => {
     const first = { ...agents[0], quotaStop: stops[0] };
     const rows = activeRows([first, agents[1], agents[2]], new Map(), epoch);
     expect(filterActivity(rows, "First", "limited", "")).toEqual([rows[0]]);
+    const paused = activeRows([first, { ...agents[1], quotaStop: stops[1] }], new Map(), epoch);
+    const section = { label: "Local", project: { name: "First" }, rows: paused };
+    const { counts, visible } = projectActivity([section], "limited", "");
+    expect(counts).toEqual({ all: 1, working: 0, awaiting: 1, limited: 1 });
+    expect(visible[0].rows).toHaveLength(2);
     expect(reviewItems(first)).toEqual([]);
     advance();
     await service.tick(api);

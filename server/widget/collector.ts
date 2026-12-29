@@ -1,4 +1,5 @@
-import { selectionCardId, visibleWidgetCards } from "../../shared/widget/selection";
+import { isDashboardCardId, phoneLayout, resolveWidgetPin, selectionCardId, visibleWidgetCards } from "../../shared/widget/selection";
+import { createHash } from "node:crypto";
 import os from "node:os";
 import type {
   CardActivity,
@@ -119,6 +120,27 @@ export function selectAndOrderCards(
   return visibleWidgetCards(orderAllCards(cards, display), display);
 }
 
+// Stable across reordering, without exposing dashboard layout keys. The
+// parameter copied from the cloud-mode editor uses exactly the same ID.
+export function cloudCardId(card: SubscriptionCard) {
+  if (!isDashboardCardId(card.id)) return card.id;
+  return card.provider + "#" + createHash("sha256").update(card.id).digest("hex").slice(0, 20);
+}
+
+// Devices receive the already filtered list. Editor metadata may still hold
+// legacy account names, hidden IDs and aliases, so keep that metadata local.
+export function sanitizeForDevice(overview: OverviewPayload): OverviewPayload {
+  const { widgetMode, widgetCard } = overview.display;
+  const pin = resolveWidgetPin(overview.subscriptions, widgetCard);
+  return {
+    ...overview,
+    display: {
+      widgetMode, widgetCard: pin?.id ?? (widgetCard ? "@unavailable" : ""),
+      subscriptions: ["*"], subscriptionOrder: [], subscriptionHidden: [], names: {},
+    },
+  };
+}
+
 export function sanitizeForCloud(overview: OverviewPayload): OverviewPayload {
   const familyCounter = new Map<string, number>();
   const idMap = new Map<string, string>();
@@ -131,7 +153,7 @@ export function sanitizeForCloud(overview: OverviewPayload): OverviewPayload {
       : card.account
         ? `${card.vendor} #${count}`
         : card.vendor;
-    const nextId = card.account ? `${card.provider}#${count}` : card.id;
+    const nextId = card.account ? `${card.provider}#${count}` : cloudCardId(card);
     idMap.set(card.id, nextId);
     const {
       availableOrigins: _ao,
@@ -150,7 +172,8 @@ export function sanitizeForCloud(overview: OverviewPayload): OverviewPayload {
   });
 
   const rawCard = overview.display.widgetCard || "";
-  const remappedWidgetCard = idMap.get(rawCard) ?? (rawCard.split("@")[0] || "");
+  const pinned = resolveWidgetPin(overview.subscriptions, rawCard);
+  const remappedWidgetCard = pinned ? idMap.get(pinned.id)! : rawCard ? "@unavailable" : "";
 
   return {
     ...overview,
@@ -168,11 +191,12 @@ export function sanitizeForCloud(overview: OverviewPayload): OverviewPayload {
   };
 }
 
-export function displayFromSettings(settings: WidgetSettings): DisplayOptions {
+export function displayFromSettings(settings: WidgetSettings, cards: SubscriptionCard[] = []): DisplayOptions {
   if (followsDashboard(settings)) return {
     subscriptions: ["*"], subscriptionHidden: [], subscriptionOrder: [], names: {},
     widgetMode: settings.widgetMode, widgetCard: settings.dashboardWidgetCard,
   };
+  settings = phoneLayout(settings, cards);
   return {
     subscriptions: settings.subscriptions.length ? settings.subscriptions : ["*"],
     subscriptionHidden: settings.subscriptionHidden,
@@ -232,7 +256,10 @@ export class UsageCollector {
     if (saved && saved.version === 1) {
       this.tokens = saved.tokens;
       this.tokensFailed = Boolean(this.tokens);
-      if (Boolean(saved.dashboard) !== followsDashboard(this.deps.getSettings())) {
+      // A saved card list may belong to a retired phone feed or to sources
+      // disabled while the service was stopped. Re-read the current host policy
+      // before serving dashboard cards to a paired device or a cloud job.
+      if (this.deps.readDashboard || saved.dashboard) {
         this.invalidateCards();
         return;
       }
@@ -257,6 +284,7 @@ export class UsageCollector {
   }
 
   remerge(): void {
+    if (this.deps.readDashboard) return;
     if (!this.primaryQuotas && this.extraQuotas.length === 0 && !this.quotas) return;
     const now = this.clock();
     const settings = this.deps.getSettings();
@@ -320,6 +348,12 @@ export class UsageCollector {
   extraQuotaStatus(): ExtraQuotaStatus {
     const settings = this.deps.getSettings();
     const secrets = this.deps.getSecrets?.() ?? {};
+    if (this.deps.readDashboard) {
+      return {
+        extraFeedConfigured: false, extraFeedUrl: "", extraFeedError: "", extraFeedCount: 0, feeds: [],
+        hasExtraFeedToken: Boolean(secrets.extraQuotaToken || Object.keys(secrets.extraQuotaTokens ?? {}).length),
+      };
+    }
     const effective = resolveEffectiveExtraFeeds(settings);
     const feeds: ExternalQuotaFeedStatus[] = effective.map((feed) => {
       const checked = checkQuotaFeedUrl(feed.url);
@@ -347,7 +381,7 @@ export class UsageCollector {
     };
   }
 
-  async refresh(forceQuotas = false): Promise<void> {
+  async refresh(forceQuotas = false, api = this.deps.getPaseoApi()): Promise<void> {
     if (this.pending) {
       if (forceQuotas && !this.refreshingQuotas) this.forceNextRefresh = true;
       return this.pending;
@@ -360,7 +394,9 @@ export class UsageCollector {
       const previousCards = this.quotas?.cards || [];
 
       const generation = this.generation;
-      const dashboard = followsDashboard(settings) && this.deps.readDashboard;
+      // The layout switch only changes the projection. Both AgentTower layouts
+      // use the same source policy, account identities and deduplicated cards.
+      const dashboard = this.deps.readDashboard;
       const quotaFn = dashboard ||
         this.deps.fetchQuotas ||
         ((api, ts, opts) => fetchPaseoQuotas(api, ts, opts));
@@ -430,7 +466,7 @@ export class UsageCollector {
       };
 
       const [quotaRes, tokenRes, extraRes, liveRes] = await Promise.allSettled([
-        quotaFn(this.deps.getPaseoApi(), now, { forceRefresh: forceQuotas }),
+        quotaFn(api, now, { forceRefresh: forceQuotas }),
         tokenFn(this.deps.tokenCacheFile, now),
         runExtraFeeds(),
         liveFn(),
@@ -462,7 +498,7 @@ export class UsageCollector {
         if (!forceQuotas && hasErrorCard && now - this.lastAutoRetryAt >= 90_000) {
           this.lastAutoRetryAt = now;
           try {
-            const retried = await quotaFn(this.deps.getPaseoApi(), now, { forceRefresh: true });
+            const retried = await quotaFn(api, now, { forceRefresh: true });
             const prevAvail = paseoResult.cards.filter((c) => c.status === "available").length;
             const nextAvail = retried.cards.filter((c) => c.status === "available").length;
             if (nextAvail >= prevAvail) {
@@ -557,7 +593,7 @@ export class UsageCollector {
   allSubscriptions(): SubscriptionCard[] {
     const now = this.clock();
     const settings = this.deps.getSettings();
-    const display = displayFromSettings(settings);
+    const display = displayFromSettings(settings, this.quotas?.cards);
     const todayDay = localDayKey(now, this.tokens?.timezone);
     const todayOutdated = Boolean(this.tokens && this.tokens.todayDay !== todayDay);
     const todayByProvider = todayOutdated ? {} : this.tokens?.todayByProvider || {};
@@ -622,7 +658,7 @@ export class UsageCollector {
   projectOverview(): OverviewPayload {
     const now = this.clock();
     const settings = this.deps.getSettings();
-    const display = displayFromSettings(settings);
+    const display = displayFromSettings(settings, this.quotas?.cards);
     const timeZone = this.tokens?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
     const todayDay = localDayKey(now, timeZone);
     const todayOutdated = Boolean(this.tokens && this.tokens.todayDay !== todayDay);

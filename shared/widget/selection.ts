@@ -15,6 +15,43 @@ export function selectionCardId(key: string) {
   return key.startsWith(exactPrefix) ? key.slice(exactPrefix.length) : key;
 }
 
+export const isDashboardCardId = (id: string) => /^[^@]+@(?:native|magpie|external):[^:]+:\d+$/.test(id);
+
+// Phone-only IDs could contain a plaintext account or an @extra suffix.
+// Never infer account identity from a name. An unresolved exclusion hides
+// its family until the user explicitly picks a sibling in the new list.
+export function phoneLayout(settings: WidgetSettings, cards: Card[]): WidgetSettings {
+  const unique = new Map<string, string | null>();
+  for (const { provider, id } of cards) {
+    if (!isDashboardCardId(id)) continue;
+    unique.set(provider, unique.has(provider) ? null : id);
+  }
+  if (!unique.size) return settings;
+  const hidden = settings.subscriptionHidden.map(key => {
+    if (isDashboardCardId(key)) return key;
+    return selectionCardId(key).split("@")[0];
+  });
+  const names = { ...settings.names };
+  for (const [provider, id] of unique) {
+    if (!id || !names[provider]) continue;
+    names[id] ??= names[provider];
+    delete names[provider];
+  }
+  return {
+    ...settings, names,
+    widgetCard: unique.get(settings.widgetCard) || settings.widgetCard,
+    subscriptionHidden: [...new Set(hidden)],
+    subscriptionOrder: settings.subscriptionOrder.map(id => unique.get(id) || id),
+  };
+}
+
+export function resolveWidgetPin<T extends Card>(cards: T[], id: string): T | undefined {
+  const exact = cards.find(card => card.id === id);
+  if (exact || !id) return exact;
+  const family = cards.filter(card => card.provider === id);
+  return family.length === 1 ? family[0] : undefined;
+}
+
 // The editor and the phone must agree even for legacy per-provider filters.
 // The editor guards against hiding the last selection. If it goes offline,
 // do not substitute an unselected or hidden account in a phone/cloud payload.

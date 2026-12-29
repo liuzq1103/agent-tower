@@ -13,8 +13,9 @@ export function WidgetPreview({ colors, t, card, used = false }: {
   const expired = primary?.expired || !!(primary?.resetsAt && Date.parse(primary.resetsAt) <= Date.now());
   const remaining = card ? primary?.remainingPercent : 74;
   const pct = expired ? null : used ? primary?.usedPercent : remaining;
+  const valueLabel = !expired && primary?.valueLabel;
   const cached = card && (card.stale || card.usageStale || card.status !== "available");
-  const note = expired ? t("nav.expired") : pct == null ? t("nav.noQuota") : cached ? t("nav.cached") : null;
+  const note = expired ? t("nav.expired") : pct == null && !valueLabel ? t("nav.noQuota") : cached ? t("nav.cached") : null;
   const tone = remaining == null || expired || cached ? colors.foregroundMuted
     : remaining <= 10 ? colors.statusDanger : remaining <= 25 ? colors.statusWarning : colors.accent;
   const total = card ? card.usage?.today.totalTokens : 126400;
@@ -28,13 +29,13 @@ export function WidgetPreview({ colors, t, card, used = false }: {
           <Text numberOfLines={1} style={{ ...muted, maxWidth: "45%" }}>{card ? primary?.label : "5h"}</Text>
         </View>
         <View style={{ gap: 6 }}>
-          <Text style={muted}>{t(used ? "config.used" : "config.remaining").replace(/\s*%$/, "")}</Text>
-          <Text style={{ color: tone, fontSize: 30, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
-            {pct == null ? "—" : Math.round(pct) + "%"}
+          <Text style={muted}>{t(used && !valueLabel ? "config.used" : "config.remaining").replace(/\s*%$/, "")}</Text>
+          <Text numberOfLines={1} adjustsFontSizeToFit style={{ color: tone, fontSize: 30, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
+            {valueLabel || (pct == null ? "—" : Math.round(pct) + "%")}
           </Text>
-          <View style={{ height: 5, borderRadius: 3, backgroundColor: colors.surface2 }}>
+          {!valueLabel && <View style={{ height: 5, borderRadius: 3, backgroundColor: colors.surface2 }}>
             <View style={{ height: 5, borderRadius: 3, backgroundColor: tone, width: `${Math.max(0, Math.min(100, pct ?? 0))}%` }} />
-          </View>
+          </View>}
         </View>
         <Text numberOfLines={1} style={muted}>{t("nav.today")} {total == null ? "—" : total.toLocaleString()} Token</Text>
       </View>

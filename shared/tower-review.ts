@@ -7,13 +7,37 @@ export type ActivityFilter = "all" | "working" | "awaiting" | "limited";
 export type Decision = "allow" | "deny";
 type Activity = { agent: DashboardAgent; calls: readonly { model?: string | null; requestedModel?: string | null }[] };
 
+function matchesActivity(agent: DashboardAgent, filter: ActivityFilter) {
+  return filter === "all" || (filter === "limited" ? !!agent.quotaStop : agentActivity(agent) === filter);
+}
+
 export function filterActivity<Row extends Activity>(rows: Row[], project: string, filter: ActivityFilter, search: string) {
   const query = search.trim().toLowerCase();
   return rows.filter(({ agent, calls }) => {
-    if (filter === "limited" ? !agent.quotaStop : filter !== "all" && agentActivity(agent) !== filter) return false;
-      return !query || [project, agent.title, agent.labels.role, agent.provider, agent.model, paseoModel(agent).model,
+    if (!matchesActivity(agent, filter)) return false;
+    return !query || [project, agent.title, agent.labels.role, agent.provider, agent.model, paseoModel(agent).model,
       ...calls.flatMap(call => [call.model, call.requestedModel])].some(value => value?.toLowerCase().includes(query));
   });
+}
+
+// Each section is one project on one host. A project with mixed activity
+// belongs to each applicable filter once, even when several sessions match.
+export function projectActivity<Section extends { label: string; project: { name: string }; rows: Activity[] }>(
+  sections: readonly Section[], filter: ActivityFilter, search: string,
+) {
+  const counts = { all: 0, working: 0, awaiting: 0, limited: 0 };
+  const visible = sections.flatMap(section => {
+    const rows = search ? filterActivity(section.rows, section.project.name + " " + section.label, "all", search) : section.rows;
+    if (!rows.length) return [];
+    counts.all++;
+    for (const status of ["working", "awaiting", "limited"] as const) {
+      if (rows.some(row => matchesActivity(row.agent, status))) counts[status]++;
+    }
+    if (filter === "all" && rows === section.rows) return [section];
+    const matched = filter === "all" ? rows : rows.filter(row => matchesActivity(row.agent, filter));
+    return matched.length ? [{ ...section, rows: matched }] : [];
+  });
+  return { counts, visible };
 }
 
 export function elapsedTurn(agent: DashboardAgent, now: number) {

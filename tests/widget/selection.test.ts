@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { WidgetSettingsSchema } from "../../shared/widget/settings";
-import { reorderWidgetCards, setWidgetCardVisible, visibleWidgetCards, widgetSelectionKey } from "../../shared/widget/selection";
+import { phoneLayout, resolveWidgetPin, reorderWidgetCards, setWidgetCardVisible, visibleWidgetCards, widgetSelectionKey } from "../../shared/widget/selection";
 
 const a = { id: "codex@a", provider: "codex" };
 const b = { id: "codex@b", provider: "codex" };
@@ -66,5 +66,28 @@ describe("iPhone display selection", () => {
     expect(setWidgetCardVisible(next, all, c, false)).toBe(next);
     expect(visibleWidgetCards(all, next)).toEqual([c]);
     expect(visibleWidgetCards([], initial)).toEqual([]);
+  });
+
+  it("does not expose legacy exclusions or map a pin to an arbitrary sibling", () => {
+    const first = { id: "codex@native:one:0", provider: "codex" };
+    const second = { id: "codex@magpie:two:0", provider: "codex" };
+    const third = { id: "claude@external:three:0", provider: "claude" };
+    const cards = [first, second, third];
+    for (const legacy of ["@card:codex", "codex@alice", "codex@extra"]) {
+      const saved = { ...initial, subscriptionHidden: [legacy], names: { claude: "Writing", codex: "Private" } };
+      const next = phoneLayout(saved, cards);
+      expect(visibleWidgetCards(cards, next)).toEqual([third]);
+      expect(next.names[third.id]).toBe("Writing");
+      expect(next.names[first.id]).toBeUndefined();
+      expect(visibleWidgetCards(cards, setWidgetCardVisible(next, cards, second, true))).toEqual([second, third]);
+      expect(saved.subscriptionHidden).toEqual([legacy]);
+    }
+    expect(resolveWidgetPin(cards, "codex")).toBeUndefined();
+    expect(resolveWidgetPin(cards, "codex@alice")).toBeUndefined();
+    expect(resolveWidgetPin(cards, second.id)).toEqual(second);
+    expect(resolveWidgetPin(cards, "claude")).toEqual(third);
+    const exact = phoneLayout({ ...initial, subscriptionHidden: [first.id] }, cards);
+    expect(visibleWidgetCards(cards, exact)).toEqual([second, third]);
+    expect(visibleWidgetCards(cards, phoneLayout({ ...initial, subscriptions: ["codex@old"] }, cards))).toEqual([]);
   });
 });

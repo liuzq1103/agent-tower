@@ -5,8 +5,15 @@ import { Icon, Loading, ScrollView, SidebarRow } from "@getpaseo/plugin/client/u
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, Switch, Text, TextInput, View } from "react-native";
-import { filterActivity, taskReviews, type ActivityFilter, type ReviewItem } from "../shared/tower-review";
-import { ReviewQueue } from "./ReviewQueue";
+import { projectActivity, taskReviews, type ActivityFilter } from "../shared/tower-review";
+import {
+  ReviewInlineNotice,
+  ReviewModal,
+  ReviewQueue,
+  collectReviewEntries,
+  useReviewDecisions,
+  type ReviewEntry,
+} from "./ReviewQueue";
 import { ResumeSettings } from "./ResumeSettings";
 import { RecentSessions } from "./RecentSessions";
 import type { ProjectSection } from "./resume-projects";
@@ -26,13 +33,13 @@ type ActivityRow = { agent: DashboardAgent; parent?: DashboardAgent; calls: Towe
 
 const noCalls = new Map<string, TowerCall[]>();
 
-function ProjectCard({ project, editResume, rule, rows, width, colors, compact, showGateway, animate, open, hostId, hostLabel, paseo, now, reviews, refresh }: {
+function ProjectCard({ project, editResume, rule, rows, width, colors, compact, showGateway, animate, open, hostId, hostLabel, paseo, now, reviewEntries, onInspectReview }: {
   paseo: PaseoApi;
   hostLabel?: string;
   editResume?: () => void;
   rule?: ProjectRule;
-  reviews?: Map<string, ReviewItem[]>;
-  refresh: () => void;
+  reviewEntries?: ReadonlyMap<string, ReviewEntry[]>;
+  onInspectReview?: (entry: ReviewEntry) => void;
   now: number;
   hostId: string;
   project: ProjectSection;
@@ -117,8 +124,10 @@ function ProjectCard({ project, editResume, rule, rows, width, colors, compact, 
                       split={(width ?? 0) >= (delegates ? 960 : 760)} open={open}>
                       {agent.quotaStop ? <QuotaResume key={agent.quotaStop.token + ":" + agent.quotaStop.revision}
                         rule={rule} stop={agent.quotaStop} hostId={hostId} colors={colors} />
-                        : reviews?.has(agent.id) ? <ReviewQueue items={reviews.get(agent.id)!} colors={colors}
-                        paseo={paseo} context={[hostLabel, agentLabel(agent)].filter(Boolean).join(" · ")} refresh={refresh} /> : null}
+                        : onInspectReview && reviewEntries?.has(JSON.stringify([hostId, agent.id])) ? (
+                          <ReviewInlineNotice entries={reviewEntries.get(JSON.stringify([hostId, agent.id]))!}
+                            colors={colors} onInspect={onInspectReview} />
+                        ) : null}
                     </AgentActivityRow>
                   </View>
                 </View>
@@ -161,6 +170,7 @@ function TowerScreenContent({ theme, host, layout, navigation, params, openSetti
   const [showRecent, setShowRecent] = useState(false);
   const [resumePanel, setResumePanel] = useState<{ host: string; projectId?: string }>();
   const [allowPanel, setAllowPanel] = useState(false);
+  const [modalReview, setModalReview] = useState<ReviewEntry | null>(null);
   const allowProjects = useMemo(() => [...new Set([...config.autoAllowProjects, ...config.autoAllowProgressProjects])],
     [config.autoAllowProjects, config.autoAllowProgressProjects]);
   const trace = useQuery({
@@ -211,10 +221,14 @@ function TowerScreenContent({ theme, host, layout, navigation, params, openSetti
     if (labelCounts.get(source.label)! > 1) source.label = source.label + " · " + source.id;
   }
   const scope = selected ? [selected] : sources;
+  const localScope = !selected || selected.id === host.id;
   const pending = scope.some(source => source.state === "loading");
   const multiple = sources.length > 1;
   const enabledRules = [...rules.values()].filter(rule => rule.enabled).length;
   const showApprovals = config.showApprovals && settings.status === "ready";
+  useEffect(() => {
+    if (!showApprovals) setModalReview(null);
+  }, [showApprovals]);
   const tasks = useMemo(() => {
     const index = new Map<string, ReturnType<typeof prepare>>();
     function prepare(projects: [string, ProjectSection][]) {
@@ -236,24 +250,41 @@ function TowerScreenContent({ theme, host, layout, navigation, params, openSetti
       return rows.length ? [{ ...section, serverId, label, local, feed, rows }] : [];
     });
   });
-  const rows = active.flatMap(section => section.rows);
-  const limited = rows.filter(row => row.agent.quotaStop).length;
-  const filters = [
-    ["all", t("screen.filterAll", { count: rows.length })],
-    ["working", t("tower.workingCount", { count: rows.filter(row => agentActivity(row.agent) === "working").length })],
-    ["awaiting", t("tower.awaitingCount", { count: rows.filter(row => agentActivity(row.agent) === "awaiting").length })],
-    ...limited || filter === "limited" ? [["limited", t("tower.limitedCount", { count: limited })] as const] : [],
-  ] as const;
-  const visible = active.flatMap(section => {
-    const matched = filterActivity(section.rows, section.project.name + " " + section.label, filter, search);
-    return matched.length ? [{ ...section, rows: matched }] : [];
+  const { counts, visible } = projectActivity(active, filter, search);
+  const openAgentSession = navigation
+    ? (agentId: string, serverId: string) => navigation.openAgent({ agentId, serverId })
+    : undefined;
+  const scopedReviews = collectReviewEntries(active, {
+    multipleHosts: multiple,
+    agentName: agentLabel,
+    openSession: openAgentSession,
   });
+  const visibleReviews = collectReviewEntries(visible, {
+    multipleHosts: multiple,
+    agentName: agentLabel,
+    openSession: openAgentSession,
+  });
+  const liveReviewSignature = scopedReviews.entries.map((entry) => entry.key).join("\n");
+  const liveReviewKeys = useMemo(
+    () => new Set(liveReviewSignature ? liveReviewSignature.split("\n") : []),
+    [liveReviewSignature],
+  );
+  const reviewDecisions = useReviewDecisions(liveReviewKeys);
+  // Keep the filter strip stable when a different host or search has no matches.
+  const showLimited = counts.limited > 0 || filter === "limited" ||
+    sections.some(([, project]) => project.agents.some(agent => agent.quotaStop));
+  const filters = [
+    ["all", t("screen.filterAll", { count: counts.all })],
+    ["working", t("tower.workingCount", { count: counts.working })],
+    ["awaiting", t("tower.awaitingCount", { count: counts.awaiting })],
+    ...showLimited ? [["limited", t("tower.limitedCount", { count: counts.limited })] as const] : [],
+  ] as const;
   const gap = PROJECT_GAP;
   const columns = projectColumns(visible.length, width);
   // Leave a subpixel of tolerance for onLayout rounding at fractional display scales.
   const cardWidth = width ? Math.floor((width - (columns - 1) * gap - 0.5) / columns) : undefined;
   const compact = width ? width < 670 : layout.compact;
-  const searchable = active.length > 0 || !!search || filter !== "all";
+  const searchable = multiple || active.length > 0 || !!search || filter !== "all";
   const toolbar = width >= (filters.length === 4 ? 1200 : 1090);
   const searchControls = searchable ? (
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center", flexGrow: toolbar ? 1 : undefined, minWidth: 0 }}>
@@ -277,6 +308,29 @@ function TowerScreenContent({ theme, host, layout, navigation, params, openSetti
       </View> : null}
     </View>
   ) : null;
+  // The tools row also sets the height of the project header on medium screens.
+  const projectTools = (
+    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, maxWidth: "100%", minHeight: multiple && !compact && !toolbar ? 32 : undefined }}>
+      {resumeReady && localScope && (sections.length || enabledRules) ? <Pressable accessibilityRole="button"
+        onPress={() => setResumePanel({ host: host.id })} style={{ padding: 8, borderRadius: 8, backgroundColor: colors.surface1 }}>
+        <Text style={{ fontSize: 12, lineHeight: 16, color: colors.foreground }}>{t("tower.resumeSettings")}{enabledRules ? " · " + enabledRules : ""}</Text>
+      </Pressable> : null}
+      {resumeReady && localScope && recent.length > 0 ? (
+        <Pressable accessibilityRole="button" onPress={() => setShowRecent(true)}
+          style={{ padding: 8, borderRadius: 8, backgroundColor: colors.surface1 }}>
+          <Text style={{ fontSize: 12, lineHeight: 16, color: colors.foreground }}>{t("tower.recentSessions")} · {recent.length}</Text>
+        </Pressable>
+      ) : null}
+      {settings.status === "ready" && localScope && (sections.length || allowProjects.length) ? (
+        <Pressable accessibilityRole="button" onPress={() => setAllowPanel(true)}
+          style={{ padding: 8, borderRadius: 8, backgroundColor: colors.surface1 }}>
+          <Text style={{ fontSize: 12, lineHeight: 16, color: allowProjects.length ? colors.accent : colors.foreground }}>
+            {t("tower.autoAllow")}{allowProjects.length ? " · " + allowProjects.length : ""}
+          </Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
   const routeLabel = status === "off" ? "tower.magpieOff" : status === "offline" ? "tower.magpieOffline"
     : status === "partial" ? "tower.magpiePartial" : status === "loading" ? "loading" : "tower.magpieReady";
   return (
@@ -315,12 +369,13 @@ function TowerScreenContent({ theme, host, layout, navigation, params, openSetti
         </View>
       </View>
       {settings.status === "ready" && <DashboardOverview host={host} colors={colors} config={config} settings={settings}
-        width={width} initialQuota={params.view === "subscriptions"} local={!selected || selected.id === host.id} />}
+        width={width} initialQuota={params.view === "subscriptions"} local={localScope} />}
       {settings.saveError || settings.status === "invalid" || settings.status === "error" ? (
         <Text accessibilityRole="alert" style={{ color: colors.statusDanger, fontSize: 12 }}>{t("tower.settingsError")}</Text>
       ) : null}
-      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-        <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 16, fontWeight: "700" }}>{t("tower.activeProjects")}</Text>
+      <View style={{ flexDirection: "row", flexWrap: compact ? "nowrap" : "wrap", alignItems: "center", gap: 8 }}>
+        <Text accessibilityRole="header" numberOfLines={1} style={{ color: colors.foreground, fontSize: 16, fontWeight: "700",
+          flexShrink: compact ? 1 : 0, minWidth: 0 }}>{t("tower.activeProjects")}</Text>
         {scope.some(source => source.feed) ? <Text style={{ color: colors.foregroundMuted, backgroundColor: colors.surface2, borderRadius: 9,
           paddingHorizontal: 7, paddingVertical: 2, fontSize: 12 }}>{visible.length}</Text> : null}
         {toolbar && searchable ? searchControls : <View style={{ flex: 1 }} />}
@@ -332,7 +387,7 @@ function TowerScreenContent({ theme, host, layout, navigation, params, openSetti
             <Icon name="Search" color={showSearch || search ? colors.accent : colors.foregroundMuted} size={18} />
           </Pressable>
         )}
-        {compact && (!selected || selected.id === host.id) && !!(sections.length || recent.length || enabledRules || allowProjects.length) && (
+        {compact && localScope && !!(sections.length || recent.length || enabledRules || allowProjects.length) && (
           <Pressable accessibilityRole="button" onPress={() => setShowTools(value => !value)}
             aria-expanded={showTools} accessibilityLabel={t("tower.projectTools")} style={{ minHeight: 40,
               flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 8 }}>
@@ -340,26 +395,7 @@ function TowerScreenContent({ theme, host, layout, navigation, params, openSetti
             <Icon name={showTools ? "ChevronUp" : "ChevronDown"} size={14} color={colors.accent} />
           </Pressable>
         )}
-        {(!compact || showTools) && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, maxWidth: "100%", flexBasis: compact ? "100%" : undefined }}>
-          {resumeReady && (!selected || selected.id === host.id) && (sections.length || enabledRules) ? <Pressable accessibilityRole="button"
-            onPress={() => setResumePanel({ host: host.id })} style={{ padding: 8, borderRadius: 8, backgroundColor: colors.surface1 }}>
-            <Text style={{ fontSize: 12, color: colors.foreground }}>{t("tower.resumeSettings")}{enabledRules ? " · " + enabledRules : ""}</Text>
-          </Pressable> : null}
-          {resumeReady && (!selected || selected.id === host.id) && recent.length > 0 ? (
-            <Pressable accessibilityRole="button" onPress={() => setShowRecent(true)}
-              style={{ padding: 8, borderRadius: 8, backgroundColor: colors.surface1 }}>
-              <Text style={{ fontSize: 12, color: colors.foreground }}>{t("tower.recentSessions")} · {recent.length}</Text>
-            </Pressable>
-          ) : null}
-          {settings.status === "ready" && (!selected || selected.id === host.id) && (sections.length || allowProjects.length) ? (
-            <Pressable accessibilityRole="button" onPress={() => setAllowPanel(true)}
-              style={{ padding: 8, borderRadius: 8, backgroundColor: colors.surface1 }}>
-              <Text style={{ fontSize: 12, color: allowProjects.length ? colors.accent : colors.foreground }}>
-                {t("tower.autoAllow")}{allowProjects.length ? " · " + allowProjects.length : ""}
-              </Text>
-            </Pressable>
-          ) : null}
-        </View>}
+        {!compact && projectTools}
       </View>
       {!toolbar && searchControls}
       {multiple ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
@@ -376,7 +412,8 @@ function TowerScreenContent({ theme, host, layout, navigation, params, openSetti
           </Pressable>;
         })}
       </View> : null}
-      {showRecent && (!selected || selected.id === host.id) ? <RecentSessions hostId={host.id} colors={colors}
+      {compact && showTools && localScope && projectTools}
+      {showRecent && localScope ? <RecentSessions hostId={host.id} colors={colors}
         sessions={recent} sections={sections} unavailable={!resumeReady} close={() => setShowRecent(false)}
         open={navigation ? agentId => navigation.openAgent({ agentId, serverId: host.id }) : undefined} /> : null}
       {resumePanel?.host === host.id ? <ResumeSettings hostId={host.id} colors={colors} sections={sections}
@@ -386,6 +423,8 @@ function TowerScreenContent({ theme, host, layout, navigation, params, openSetti
         autoAllow={{ ids: allowProjects, files: config.autoAllowProjects, progress: config.autoAllowProgressProjects,
           saving: settings.saving, save: (scope, ids) => settings.save({ ...config,
             [scope === "files" ? "autoAllowProjects" : "autoAllowProgressProjects"]: ids }, settings.revision) }} /> : null}
+      {showApprovals && <ReviewModal pinned={modalReview} liveEntries={scopedReviews.entries} colors={colors}
+        decisions={reviewDecisions} close={() => setModalReview(null)} />}
       {pending && !visible.length ? <Loading /> : null}
       {resumeError ? <Text accessibilityRole="alert" style={{ color: colors.statusWarning, fontSize: 12 }}>{t("tower.resumeUnavailable")}</Text> : null}
       {error ? <Text accessibilityRole="alert" style={{ color: colors.statusDanger }}>{t("dashboardError")}</Text> : null}
@@ -395,13 +434,15 @@ function TowerScreenContent({ theme, host, layout, navigation, params, openSetti
       {!pending && scope.some(source => source.feed) && visible.length === 0 ? <Text style={{ color: colors.foregroundMuted }}>
         {t(active.length ? "screen.noMatchingAgents" : "tower.noActiveProjects")}
       </Text> : null}
+      {showApprovals && <ReviewQueue entries={visibleReviews.entries} colors={colors} compact={compact}
+        decisions={reviewDecisions} onInspect={setModalReview} />}
       <View onLayout={({ nativeEvent }) => setWidth(nativeEvent.layout.width)}
         style={{ alignSelf: "stretch", flexDirection: "row", flexWrap: "wrap", alignItems: "flex-start", gap }}>
-        {visible.map(({ id, serverId, label, local, feed, project, rows, reviews }) => (
+        {visible.map(({ id, serverId, label, local, feed, project, rows }) => (
           <ProjectCard key={JSON.stringify([serverId, id])} hostId={serverId} hostLabel={multiple ? label : undefined}
             paseo={feed.paseo} project={project} rows={rows} now={now} width={cardWidth} colors={colors}
             editResume={local && resumeReady ? () => setResumePanel({ host: host.id, projectId: id }) : undefined}
-            rule={local ? rules.get(id) : undefined} reviews={reviews} refresh={feed.refresh}
+            rule={local ? rules.get(id) : undefined} reviewEntries={visibleReviews.byTarget} onInspectReview={setModalReview}
             compact={layout.compact || columns > 1} showGateway={local && traceReady} animate={animate}
             open={navigation ? agentId => navigation.openAgent({ agentId, serverId }) : undefined} />
         ))}

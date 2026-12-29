@@ -13,7 +13,8 @@ import { towerRoutingRpc } from "../shared/tower-routing";
 import { towerSubscriptionsRpc } from "../shared/tower-usage";
 import { resumeListRpc, resumeProjectRpc } from "../shared/tower-resume";
 import { activeRows, towerCallsRpc } from "../shared/tower-calls";
-import { arrangeQuotas, dashboardCards, saveQuotaLayout } from "../shared/quota-layout";
+import { projectDashboard } from "../server/widget/dashboard";
+import { arrangeQuotas, saveQuotaLayout } from "../shared/quota-layout";
 import { collectPages } from "../shared/tower-pages";
 
 // Run only against a local daemon with AgentTower installed.
@@ -53,9 +54,15 @@ describe.skipIf(!url)("installed AgentTower", () => {
     expect(plugin?.clientBundle).toContain("tower.pinPeriod");
     expect(plugin?.clientBundle).toContain("tower.proxyLabel");
     expect(plugin?.clientBundle).toContain("tower.proxyShort");
+    expect(plugin?.clientBundle).toContain("tower.activeServices");
+    expect(plugin?.clientBundle).toContain("tower.measuredAt");
     expect(plugin?.clientBundle).toContain("tower.previousReading");
     expect(plugin?.clientBundle).toContain("cards.selectedMissing");
     expect(plugin?.clientBundle).toContain("cards.autoAdd");
+    expect(plugin?.clientBundle).toContain("nav.manageSources");
+    expect(plugin?.clientBundle).toContain("nav.confirmCloud");
+    expect(plugin?.clientBundle).not.toContain("settingsPage.extraAddBtn");
+    expect(plugin?.clientBundle).not.toContain("cards.dupSourceLabel");
     expect(plugin?.clientBundle).not.toContain("cards.todayTokens");
     expect(plugin?.clientBundle).toContain("tower.editCards");
     expect(plugin?.clientBundle).toContain("tower.allowOnce");
@@ -111,28 +118,24 @@ describe.skipIf(!url)("installed AgentTower", () => {
       await expect(invoke(getStatusRpc.name)).rejects.toThrow(/Enable the iPhone widget/);
       return;
     }
-    if (!followsDashboard(values)) {
-      const status = getStatusRpc.output.parse(await invoke(getStatusRpc.name));
-      const display = displayFromSettings(values);
-      expect(status.followsDashboard).toBe(false);
-      expect(status.overview.display.widgetMode).toBe(values.widgetMode);
-      expect(status.overview.display.widgetCard === values.widgetCard).toBe(true);
-      const order = orderAllCards(status.allSubscriptions, display);
-      const shown = selectAndOrderCards(order, display).map(card => card.id);
-      expect(order.every((c, i) => status.allSubscriptions[i].id === c.id)).toBe(true);
-      expect(shown.length).toBe(status.shownIds.length);
-      expect(shown.every((id, i) => id === status.shownIds[i] && id === status.overview.subscriptions[i]?.id)).toBe(true);
-      return;
-    }
     const tower = settings.read.output.parse(await invoke(settings.read.name));
     if (tower.status !== "ready") throw new Error("Settings unavailable");
     const quotas = towerSubscriptionsRpc.output.parse(await invoke(towerSubscriptionsRpc.name));
-    const layout = dashboardCards(quotas, towerSettings.schema.parse(tower.values).quotaLayout);
+    const source = projectDashboard(quotas, towerSettings.schema.parse(tower.values), Date.now());
+    const display = displayFromSettings(values, source.cards);
     const status = getStatusRpc.output.parse(await invoke(getStatusRpc.name));
-    expect(status.followsDashboard).toBe(true);
-    expect(status.allSubscriptions.every(card => card.account === null)).toBe(true);
-    expect(status.allSubscriptions.map(card => card.id.slice(card.id.indexOf("@") + 1)))
-      .toEqual(layout.map(card => card.key));
+    expect(status.followsDashboard).toBe(followsDashboard(values));
+    expect(status.overview.display.widgetMode).toBe(values.widgetMode);
+    expect(status.overview.display.widgetCard === display.widgetCard).toBe(true);
+    expect(status.allSubscriptions.every(card => card.account === null && card.status === "available")).toBe(true);
+    expect(status.extraQuota.extraFeedConfigured).toBe(false);
+    expect(status.extraQuota.feeds).toHaveLength(0);
+    const order = orderAllCards(source.cards, display);
+    expect(status.allSubscriptions.length).toBe(order.length);
+    expect(order.every((c, i) => status.allSubscriptions[i].id === c.id)).toBe(true);
+    const shown = selectAndOrderCards(source.cards, display);
+    expect(shown).toHaveLength(status.shownIds.length);
+    expect(shown.every(({ id }, i) => id === status.shownIds[i] && id === status.overview.subscriptions[i]?.id)).toBe(true);
   }, 30_000);
 
   it("reads current node names once per node without running a latency probe", async () => {

@@ -34,19 +34,28 @@ export const PROXY_DELAY_TTL = 15 * 60_000;
 
 export function proxySummary(routes: ProxyReport["routes"], now: number) {
   // A node may carry several services. Show it once, with its latest fresh sample.
-  const latency = new Map<string, NodeDelay | undefined>();
+  const byNode = new Map<string, { connections: number; services: Map<string, number>; delay?: NodeDelay }>();
+  const services = new Set<string>();
   let connections = 0, blocked = false;
-  for (const { count, node, delay } of routes) {
+  for (const { count, node, delay, service, client } of routes) {
     connections += count;
+    services.add(service);
     if (node === "REJECT" || node === "REJECT-DROP") blocked = true;
     if (!testableNode(node)) continue;
-    const prior = latency.get(node);
-    const fresh = delay && now - delay.at <= PROXY_DELAY_TTL && (!prior || prior.at < delay.at);
-    latency.set(node, fresh ? delay : prior);
+    const entry = byNode.get(node) ?? { connections: 0, services: new Map<string, number>(), delay: undefined };
+    entry.connections += count;
+    const label = client ? client + " · " + service : service;
+    entry.services.set(label, (entry.services.get(label) ?? 0) + count);
+    if (delay && now - delay.at <= PROXY_DELAY_TTL && (!entry.delay || entry.delay.at < delay.at)) entry.delay = delay;
+    byNode.set(node, entry);
   }
-  const readings = [...latency].map(([name, delay]) => ({ name, ms: delay?.ms }));
+  const readings = [...byNode].map(([name, entry]) => ({
+    name, ms: entry.delay?.ms, measuredAt: entry.delay?.at, connections: entry.connections,
+    services: [...entry.services].map(([label, count]) => ({ label, count })).sort((a, b) => b.count - a.count),
+  }));
   return {
     connections,
+    serviceCount: services.size,
     nodes: readings.length,
     readings,
     blocked: blocked || readings.some(({ ms }) => ms === 0),

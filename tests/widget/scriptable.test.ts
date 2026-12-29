@@ -53,7 +53,7 @@ test("renderQrSvg generates compact valid SVG below Paseo limit", () => {
   assert.ok(Buffer.byteLength(svg, "utf8") < 64 * 1024);
 });
 
-test("UsageWidget renders Gemini 5h and 100% completely in medium widget", async () => {
+async function scriptableFixture() {
   const usageDisk = readFileSync(path.join(process.cwd(), "scriptable", "UsageWidget.js"), "utf8");
   const texts: Array<{ value: string; minimumScaleFactor: number; lineLimit: number }> = [];
   const makeNode = () => {
@@ -177,19 +177,98 @@ test("UsageWidget renders Gemini 5h and 100% completely in medium widget", async
   };
 
   const wrapped = `(async () => {\n${usageDisk}\n})()`;
-  await vm.runInNewContext(wrapped, sandbox);
-  assert.ok(createdWidget);
-  const renderedValues = texts.map((t) => t.value);
+  const run = async () => {
+    texts.length = 0;
+    createdWidget = null;
+    await vm.runInNewContext(wrapped, sandbox);
+    assert.ok(createdWidget);
+    return texts.map((t) => t.value);
+  };
+  return { run, sandbox, mockOverview };
+}
+
+test("UsageWidget renders Gemini 5h and 100% completely in medium widget", async () => {
+  const { run, mockOverview } = await scriptableFixture();
+  const renderedValues = await run();
   // 5 cards in medium 3-col dense layout: 100% must appear intact alongside compact G 5h (not raw overlapping Gemini 5h)
   const pct100Count = renderedValues.filter((v) => v === "100%").length;
   assert.equal(pct100Count, 2);
   assert.equal(renderedValues.some((v) => v.includes("100…")), false);
 
   // Also test 4-card non-dense medium layout where Gemini 5h + Gemini 7d 100% are rendered
-  texts.length = 0;
   mockOverview.subscriptions = mockOverview.subscriptions.slice(0, 4);
-  await vm.runInNewContext(wrapped, sandbox);
-  const nonDenseValues = texts.map((t) => t.value);
+  const nonDenseValues = await run();
   assert.ok(nonDenseValues.includes("100%"));
   assert.ok(nonDenseValues.some((v) => v.endsWith("100%") && !v.includes("…%")));
+});
+
+test("the small widget never substitutes a live sibling when a pinned card is missing", async () => {
+  const { run, sandbox, mockOverview } = await scriptableFixture();
+  sandbox.config.widgetFamily = "small";
+  mockOverview.display.widgetCard = "@unavailable";
+  const missing = await run();
+  assert.ok(missing.includes("暂无该套餐"));
+  assert.ok(!missing.some(v => /Codex|100%|@unavailable/.test(v)));
+  mockOverview.display.widgetCard = "";
+  const automatic = await run();
+  assert.ok(automatic.includes("Codex"));
+  assert.ok(automatic.includes("100%"));
+});
+
+test("the small widget shows actual balances and unlimited quotas in either direction", async () => {
+  const { run, sandbox, mockOverview } = await scriptableFixture();
+  sandbox.config.widgetFamily = "small";
+  for (const mode of ["used", "remaining"]) {
+    mockOverview.display.widgetMode = mode;
+    for (const valueLabel of ["∞", "0", "42.15"]) {
+      Object.assign(mockOverview.subscriptions[0].windows[0], { valueLabel, remainingPercent: null, usedPercent: null });
+      const texts = await run();
+      assert.ok(texts.includes(valueLabel));
+      assert.ok(!texts.includes("0%"));
+    }
+  }
+});
+
+test("two small widgets select independent account IDs and directions even after reordering", async () => {
+  const { run, sandbox, mockOverview } = await scriptableFixture();
+  sandbox.config.widgetFamily = "small";
+  const first = mockOverview.subscriptions[0];
+  const second = mockOverview.subscriptions[1];
+  Object.assign(first, { id: "codex@native:111111111111111111111111:0", label: "Home" });
+  Object.assign(second, { id: "codex@magpie:222222222222222222222222:0", provider: "codex", label: "Work" });
+  Object.assign(first.windows[0], { usedPercent: 10, remainingPercent: 90 });
+  Object.assign(second.windows[0], { usedPercent: 35, remainingPercent: 65 });
+  mockOverview.display.widgetCard = second.id;
+  for (const cloud of [false, true]) {
+    if (cloud) {
+      first.id = "codex#11111111111111111111";
+      second.id = "codex#22222222222222222222";
+      mockOverview.display.widgetCard = second.id;
+    }
+    sandbox.args.widgetParameter = first.id + "|remaining";
+    const a = await run();
+    assert.ok(a.includes("Home") && a.includes("90%") && !a.includes("Work"));
+    mockOverview.subscriptions.reverse();
+    sandbox.args.widgetParameter = second.id + "|used";
+    const b = await run();
+    assert.ok(b.includes("Work") && b.includes("35%") && !b.includes("Home"));
+    sandbox.args.widgetParameter = "";
+    assert.ok((await run()).includes("Work"));
+    sandbox.args.widgetParameter = "codex";
+    assert.ok((await run()).includes("暂无该套餐"));
+    sandbox.args.widgetParameter = "codex@native:missing:0";
+    assert.ok((await run()).includes("暂无该套餐"));
+  }
+});
+
+test("the DeepSeek small widget renders money and never invents a reset time or spent percentage", async () => {
+  const { run, sandbox, mockOverview } = await scriptableFixture();
+  sandbox.config.widgetFamily = "small";
+  const card = mockOverview.subscriptions[0];
+  Object.assign(card, { provider: "deepseek", id: "deepseek@magpie:123:0", label: "DeepSeek API" });
+  Object.assign(card.windows[0], { label: "API", valueLabel: "¥42.10", remainingPercent: null, usedPercent: null });
+  sandbox.args.widgetParameter = "deepseek|used";
+  const rendered = await run();
+  assert.ok(rendered.includes("¥42.10") && rendered.includes("可用余额"));
+  assert.ok(!rendered.some(t => /%|重置/.test(t)));
 });

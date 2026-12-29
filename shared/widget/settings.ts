@@ -32,6 +32,7 @@ export const WidgetSettingsSchema = z.object({
   names: z.record(z.string(), z.string()).default({}),
   sourcePreference: z.record(z.string(), SourcePreferenceSchema).default({}),
   cloudEnabled: z.boolean().default(false),
+  customCloudConfirmed: z.boolean().optional(),
   cloudProvider: CloudProviderSchema.default("github-gist"),
   gistId: z.string().default(""),
   gistFileName: z.string().default(DEFAULT_GIST_FILENAME),
@@ -51,6 +52,21 @@ export function followsDashboard(s: WidgetSettings): boolean {
     !s.widgetCard && !s.subscriptionOrder.length && !s.subscriptionHidden.length &&
     !Object.keys(s.names).length && !Object.keys(s.sourcePreference).length &&
     s.subscriptions.length === 1 && s.subscriptions[0] === "*");
+}
+
+// Opting into the old phone feed did not authorize publishing the host's
+// additional sources. Review only existing custom scheduled exports.
+export function needsWidgetCloudReview(s: WidgetSettings) {
+  return s.cloudEnabled && !(s.customCloudConfirmed ?? followsDashboard(s));
+}
+
+// A layout change alone must never resume a scheduled export that is
+// waiting for consent, even if the new layout follows the whole dashboard.
+export function withWidgetLayout(s: WidgetSettings, followDashboard: boolean): WidgetSettings {
+  return {
+    ...s, followDashboard,
+    ...(needsWidgetCloudReview(s) && { customCloudConfirmed: false }),
+  };
 }
 
 export function resolveEffectiveExtraFeeds(

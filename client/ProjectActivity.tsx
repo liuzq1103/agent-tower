@@ -113,7 +113,7 @@ function CallRow({ agent, call, colors, animate }: { agent: DashboardAgent; call
           </Text> : null}
         </View>
       </View>
-      <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+      <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap", alignItems: "center", minHeight: 18 }}>
         <Text style={{ color: tone, fontWeight: "600", fontSize: 12 }}>{t(state[call.state])}</Text>
         {call.model ? <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>
           {t(call.modelSource === "served" ? "tower.servedModel" : "tower.targetModel")}
@@ -199,7 +199,8 @@ export function AgentActivityRow({ agent, parent, shownCalls, colors, showGatewa
     </View>
   );
   return (
-    <View style={{ gap: 8, paddingHorizontal: 13, paddingTop: 12, paddingBottom: 7, borderWidth: 1, borderRadius: 10, borderColor: colors.border, backgroundColor: colors.surface0 }}>
+    <View style={{ gap: 8, paddingHorizontal: 13, paddingTop: 12, paddingBottom: 7, borderWidth: 1, borderRadius: 10,
+      borderColor: activity === "awaiting" ? colors.statusWarning : colors.border, backgroundColor: colors.surface0 }}>
       <View style={{ flexDirection: split ? "row" : "column", gap: 9, alignItems: split ? "flex-start" : "stretch" }}>
         <View style={{ flexDirection: "row", alignItems: "center", flex: split ? 0.85 : undefined, minWidth: 0, gap: 9 }}>
           <View style={{ width: 26, height: 26, alignItems: "center", justifyContent: "center", borderRadius: 8, backgroundColor: colors.surface2 }}>
@@ -218,7 +219,7 @@ export function AgentActivityRow({ agent, parent, shownCalls, colors, showGatewa
             </Text> : null}
           </View>
         </View>
-        <View style={{ flex: split ? 1.25 : undefined, minWidth: 0, gap: 9 }}>
+        <View style={{ flex: split ? 1.25 : undefined, minWidth: 0, minHeight: 42, gap: 9 }}>
           {showGateway && shownCalls.length > 0 && flow === "agent" ? (
             <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
               <Text style={{ color: colors.accent, fontWeight: "600", fontSize: 12 }}>{t("tower.workingLabel")}</Text>
